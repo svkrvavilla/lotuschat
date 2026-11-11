@@ -18,6 +18,7 @@ tray-icon = "0.26"
 muda = "0.21"
 tiny_http = "0.12"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "net", "io-util"] }
+mac-notification-sys = "0.5"
 whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "e634d245f71d66e2ae55f79ef714c4ca01615ed8", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 async-channel = "2.5"

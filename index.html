@@ -2275,6 +2275,12 @@
         container.appendChild(oLabel);
         others.forEach(chat => container.appendChild(createChatCard(chat)));
       }
+
+      // Dock badge + macOS dock unread count
+      const totalUnread = chatsStore.reduce((t, c) => t + (c.unread || 0), 0);
+      if (window.ipcRenderer) {
+        window.ipcRenderer.send('set-badge', totalUnread);
+      }
     }
 
     function createChatCard(chat) {
@@ -2484,8 +2490,10 @@
 
         let tapbackHtml = '';
         if (msg.reactions && msg.reactions.length > 0) {
-          const totalEmoji = msg.reactions.map(r => `${r.emoji} ${r.count}`).join(' ');
-          tapbackHtml = `<div class="tapback-capsule" onclick="addReaction('${msg.id}', '❤️')">${totalEmoji}</div>`;
+          const counts = {};
+          msg.reactions.forEach(r => { counts[r.emoji] = (counts[r.emoji] || 0) + 1; });
+          const parts = Object.entries(counts).map(([e, n]) => (n > 1 ? `${e} ${n}` : e));
+          tapbackHtml = `<div class="tapback-capsule">${parts.join('  ')}</div>`;
         }
 
         row.innerHTML = `
@@ -2497,6 +2505,8 @@
             <button class="picker-emoji-btn" onclick="addReaction('${msg.id}', '😮')">😮</button>
             <button class="picker-emoji-btn" onclick="addReaction('${msg.id}', '😢')">😢</button>
             <button class="picker-emoji-btn" onclick="addReaction('${msg.id}', '🙏')">🙏</button>
+            ${msg.isMe && !msg.media_type ? `<button class="picker-emoji-btn" title="Edit" onclick="editMessage('${msg.id}')">✏️</button>` : ''}
+            ${msg.isMe ? `<button class="picker-emoji-btn" title="Delete for everyone" onclick="revokeMessage('${msg.id}')">🗑️</button>` : ''}
           </div>
 
           <div class="msg-bubble">
@@ -2845,16 +2855,42 @@
       const msg = chat.messages.find(m => m.id === msgId);
       if (!msg) return;
 
-      if (!msg.reactions) msg.reactions = [];
-      const existing = msg.reactions.find(r => r.emoji === emoji);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        msg.reactions.push({ emoji: emoji, count: 1 });
+      // Toggle off when I already reacted with the same emoji
+      let emojiToSend = emoji;
+      if (msg.reactions && msg.reactions.some(r => r.from_me && r.emoji === emoji)) {
+        emojiToSend = '';
       }
+      if (window.ipcRenderer) {
+        window.ipcRenderer.send(
+          'send-reaction',
+          currentChatId,
+          msgId,
+          !!msg.isMe,
+          msg.sender_jid || '',
+          emojiToSend
+        );
+      }
+    }
 
-      savePersistedData();
-      renderMessages(chat.messages);
+    function revokeMessage(msgId) {
+      const chat = chatsStore.find(c => c.id === currentChatId);
+      if (!chat) return;
+      const msg = chat.messages.find(m => m.id === msgId);
+      if (!msg) return;
+      if (confirm('Delete this message for everyone?') && window.ipcRenderer) {
+        window.ipcRenderer.send('revoke-message', currentChatId, msgId);
+      }
+    }
+
+    function editMessage(msgId) {
+      const chat = chatsStore.find(c => c.id === currentChatId);
+      if (!chat) return;
+      const msg = chat.messages.find(m => m.id === msgId);
+      if (!msg) return;
+      const next = prompt('Edit message', msg.text || '');
+      if (next && next.trim() && next !== msg.text && window.ipcRenderer) {
+        window.ipcRenderer.send('edit-message', currentChatId, msgId, next.trim());
+      }
     }
 
     // ========================================================
@@ -3294,7 +3330,8 @@
                   file_name: m.file_name,
                   file_size: m.file_size,
                   media_url: m.media_url || null,
-                  reactions: []
+                  sender_jid: m.sender_jid || '',
+                  reactions: m.reactions || []
                 }));
                 if (currentChatId === chat_jid) {
                   renderMessages(targetChat.messages);
@@ -3353,7 +3390,8 @@
               file_name: msg.file_name,
               file_size: msg.file_size,
               media_url: msg.media_url || null,
-              reactions: []
+              sender_jid: msg.sender_jid || '',
+              reactions: msg.reactions || []
             });
 
             renderChatsList(currentFilter);
@@ -3419,6 +3457,59 @@
                   mrMsg.media_url = event.payload.media_url;
                   if (event.payload.chat_jid === currentChatId) {
                     renderMessages(mrChat.messages);
+                  }
+                }
+              }
+            }
+            break;
+
+          case 'MessageReaction':
+            if (event.payload && event.payload.msg_id) {
+              const rc = chatsStore.find(x => x.id === event.payload.chat_jid);
+              if (rc) {
+                const rm = rc.messages.find(x => x.id === event.payload.msg_id);
+                if (rm) {
+                  if (!rm.reactions) rm.reactions = [];
+                  const senderKey = event.payload.from_me ? 'me' : (event.payload.sender || 'other');
+                  rm.reactions = rm.reactions.filter(r => r.sender !== senderKey);
+                  if (event.payload.emoji) {
+                    rm.reactions.push({ sender: senderKey, emoji: event.payload.emoji, from_me: !!event.payload.from_me });
+                  }
+                  if (event.payload.chat_jid === currentChatId) {
+                    renderMessages(rc.messages);
+                  }
+                }
+              }
+            }
+            break;
+
+          case 'MessageRevoked':
+            if (event.payload && event.payload.msg_id) {
+              const vc = chatsStore.find(x => x.id === event.payload.chat_jid);
+              if (vc) {
+                const vm = vc.messages.find(x => x.id === event.payload.msg_id);
+                if (vm) {
+                  vm.text = '🚫 This message was deleted';
+                  vm.media_type = null;
+                  vm.thumbnail_data = null;
+                  vm.media_url = null;
+                  if (event.payload.chat_jid === currentChatId) {
+                    renderMessages(vc.messages);
+                  }
+                }
+              }
+            }
+            break;
+
+          case 'MessageEdited':
+            if (event.payload && event.payload.msg_id) {
+              const ec = chatsStore.find(x => x.id === event.payload.chat_jid);
+              if (ec) {
+                const em = ec.messages.find(x => x.id === event.payload.msg_id);
+                if (em) {
+                  em.text = event.payload.text;
+                  if (event.payload.chat_jid === currentChatId) {
+                    renderMessages(ec.messages);
                   }
                 }
               }

@@ -10,6 +10,7 @@ use whatsapp_rust::media::{self, AudioOptions, DocumentOptions, ImageOptions, Vi
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::store::SqliteStore;
 use whatsapp_rust::upload::UploadOptions;
+use whatsapp_rust::{EditRequest, MessageId, MessageRef, RevokeType};
 use whatsapp_rust::types::events as wa_events;
 use whatsapp_rust::wacore::proto_helpers::MessageExt;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
@@ -48,6 +49,16 @@ pub struct ChatMessageItem {
     pub file_size: Option<u64>,
     #[serde(default)]
     pub media_url: Option<String>,
+    #[serde(default)]
+    pub reactions: Vec<ReactionEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReactionEntry {
+    /// "me" for the user's own reactions, else the reactor's JID.
+    pub sender: String,
+    pub emoji: String,
+    pub from_me: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -67,6 +78,9 @@ pub enum WaBackendEvent {
     PairingCode { code: String },
     PairSuccess,
     MediaReady { chat_jid: String, msg_id: String, media_url: String },
+    MessageReaction { chat_jid: String, msg_id: String, emoji: String, sender: String, from_me: bool },
+    MessageRevoked { chat_jid: String, msg_id: String },
+    MessageEdited { chat_jid: String, msg_id: String, text: String },
     Connected { phone: Option<String>, push_name: Option<String> },
     Disconnected { reason: String },
     ChatList(Vec<ChatContact>),
@@ -97,6 +111,15 @@ pub enum WaCommand {
         kind: String,
         duration: u32,
     },
+    SendReaction {
+        chat_jid: String,
+        msg_id: String,
+        from_me: bool,
+        sender_jid: String,
+        emoji: String,
+    },
+    RevokeMessage { chat_jid: String, msg_id: String },
+    EditMessage { chat_jid: String, msg_id: String, new_text: String },
     Relink,
 }
 
@@ -384,6 +407,34 @@ fn build_media_message(
                 opts = opts.with_caption(cap);
             }
             media::document_message(upload, opts)
+        }
+    }
+}
+
+fn apply_reaction_to_state(s: &mut WaEngineState, chat_jid: &str, target_id: &str, sender_key: &str, emoji: &str) {
+    if let Some(ms) = s.messages.get_mut(chat_jid) {
+        for m in ms.iter_mut() {
+            if m.id == target_id {
+                m.reactions.retain(|r| r.sender != sender_key);
+                if !emoji.is_empty() {
+                    m.reactions.push(ReactionEntry {
+                        sender: sender_key.to_string(),
+                        emoji: emoji.to_string(),
+                        from_me: sender_key == "me",
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn mark_message_deleted(ms: &mut [ChatMessageItem], target_id: &str) {
+    for m in ms.iter_mut() {
+        if m.id == target_id {
+            m.text = "🚫 This message was deleted".to_string();
+            m.media_type = None;
+            m.thumbnail_data = None;
+            m.media_url = None;
         }
     }
 }
@@ -906,6 +957,7 @@ impl WaManager {
                                                         file_name: None,
                                                         file_size: None,
                                                         media_url: None,
+                                                        reactions: Vec::new(),
                                                     };
 
                                                     {
@@ -1159,6 +1211,7 @@ impl WaManager {
                                                                     file_name: if kind == "document" { Some(file_name.clone()) } else { None },
                                                                     file_size: Some(size),
                                                                     media_url: None,
+                                                                    reactions: Vec::new(),
                                                                 };
 
                                                                 {
@@ -1189,6 +1242,89 @@ impl WaManager {
                                             (jid_err, data_err) => {
                                                 eprintln!("[Lotus WA] SendMedia bad request: jid={:?} data={:?}", jid_err.err(), data_err.err());
                                                 let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error("Could not process the attachment.".to_string())));
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::SendReaction { chat_jid, msg_id, from_me, sender_jid, emoji } => {
+                                        if let Ok(chat) = chat_jid.parse::<Jid>() {
+                                            if let Ok(mid) = MessageId::new(&msg_id) {
+                                                let sender = if from_me { None } else { sender_jid.parse::<Jid>().ok() };
+                                                match MessageRef::new(&chat, mid, sender.as_ref(), from_me) {
+                                                    Ok(target) => match client.send_reaction(&target, &emoji).await {
+                                                        Ok(_) => {
+                                                            let reactor = if from_me { "me".to_string() } else { sender_jid.clone() };
+                                                            let mut s = state_clone.write().await;
+                                                            apply_reaction_to_state(&mut s, &chat_jid, &msg_id, &reactor, &emoji);
+                                                            save_disk_cache(&s);
+                                                            drop(s);
+                                                            let ev = WaBackendEvent::MessageReaction { chat_jid, msg_id, emoji, sender: reactor, from_me };
+                                                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                                        }
+                                                        Err(e) => {
+                                                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Reaction failed: {}", e))));
+                                                        }
+                                                    },
+                                                    Err(e) => {
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Reaction target invalid: {}", e))));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::RevokeMessage { chat_jid, msg_id } => {
+                                        match chat_jid.parse::<Jid>() {
+                                            Ok(chat) => {
+                                                match client
+                                                    .revoke_message_raw(chat, msg_id.clone(), RevokeType::Sender)
+                                                    .await
+                                                {
+                                                    Ok(_) => {
+                                                        {
+                                                            let mut s = state_clone.write().await;
+                                                            if let Some(ms) = s.messages.get_mut(&chat_jid) {
+                                                                mark_message_deleted(ms, &msg_id);
+                                                            }
+                                                            save_disk_cache(&s);
+                                                        }
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::MessageRevoked { chat_jid, msg_id }));
+                                                    }
+                                                    Err(e) => {
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Delete failed: {}", e))));
+                                                    }
+                                                }
+                                            }
+                                            Err(e) => {
+                                                let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Invalid chat: {}", e))));
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::EditMessage { chat_jid, msg_id, new_text } => {
+                                        if let (Ok(chat), Ok(mid)) = (chat_jid.parse::<Jid>(), MessageId::new(&msg_id)) {
+                                            if let Ok(target) = MessageRef::new(&chat, mid, None, true) {
+                                                let mut content = wa::Message::default();
+                                                content.conversation = Some(new_text.clone());
+                                                match client.edit_message(EditRequest::new(target, content)).await {
+                                                    Ok(_) => {
+                                                        {
+                                                            let mut s = state_clone.write().await;
+                                                            if let Some(ms) = s.messages.get_mut(&chat_jid) {
+                                                                for m in ms.iter_mut() {
+                                                                    if m.id == msg_id {
+                                                                        m.text = new_text.clone();
+                                                                    }
+                                                                }
+                                                            }
+                                                            save_disk_cache(&s);
+                                                        }
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::MessageEdited { chat_jid, msg_id, text: new_text }));
+                                                    }
+                                                    Err(e) => {
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Edit failed: {}", e))));
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1522,6 +1658,7 @@ impl WaManager {
                                                             file_name,
                                                             file_size,
                                                             media_url: None,
+                                                            reactions: Vec::new(),
                                                         });
                                                         msg_count += 1;
                                                     }
@@ -1603,6 +1740,79 @@ impl WaManager {
                                             }
 
                                             let base = inbound.message.get_base_message();
+
+                                            // Standalone protocol envelopes: reactions, revokes, edits.
+                                            if let Some(rm) = base.reaction_message.as_option() {
+                                                if let Some(target_id) = rm.key.id.as_deref() {
+                                                    let emoji = rm.text.clone().unwrap_or_default();
+                                                    let reactor_from_me = inbound.info.source.is_from_me;
+                                                    let reactor = if reactor_from_me {
+                                                        "me".to_string()
+                                                    } else {
+                                                        inbound.info.source.sender.to_string()
+                                                    };
+                                                    let target = target_id.to_string();
+                                                    let mut s = state_clone.write().await;
+                                                    apply_reaction_to_state(&mut s, &chat_jid, &target, &reactor, &emoji);
+                                                    save_disk_cache(&s);
+                                                    drop(s);
+                                                    let ev = WaBackendEvent::MessageReaction {
+                                                        chat_jid: chat_jid.clone(),
+                                                        msg_id: target,
+                                                        emoji,
+                                                        sender: reactor.clone(),
+                                                        from_me: reactor_from_me,
+                                                    };
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                                    continue;
+                                                }
+                                            }
+                                            if let Some(pm) = base.protocol_message.as_option() {
+                                                let is_revoke = matches!(pm.r#type, Some(wa::message::protocol_message::Type::Revoke));
+                                                let is_edit = matches!(pm.r#type, Some(wa::message::protocol_message::Type::MessageEdit));
+                                                if is_revoke || is_edit {
+                                                    let target_id = pm
+                                                        .key
+                                                        .as_option()
+                                                        .and_then(|k| k.id.clone())
+                                                        .unwrap_or_default();
+                                                    if !target_id.is_empty() {
+                                                        {
+                                                            let mut s = state_clone.write().await;
+                                                            if let Some(ms) = s.messages.get_mut(&chat_jid) {
+                                                                if is_revoke {
+                                                                    mark_message_deleted(ms, &target_id);
+                                                                } else if let Some(edited) = pm.edited_message.as_option() {
+                                                                    let new_text = edited.conversation.clone().unwrap_or_default();
+                                                                    if !new_text.trim().is_empty() {
+                                                                        for m in ms.iter_mut() {
+                                                                            if m.id == target_id {
+                                                                                m.text = new_text.clone();
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                            save_disk_cache(&s);
+                                                        }
+                                                        let msgs = state_clone
+                                                            .read()
+                                                            .await
+                                                            .messages
+                                                            .get(&chat_jid)
+                                                            .cloned()
+                                                            .unwrap_or_default();
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(
+                                                            WaBackendEvent::ChatMessages {
+                                                                chat_jid: chat_jid.clone(),
+                                                                messages: msgs,
+                                                            },
+                                                        ));
+                                                        continue;
+                                                    }
+                                                }
+                                            }
+
                                             let (text, media_type, media_duration, thumbnail_data, file_name, file_size) = parse_message_payload(base);
                                             if text.trim().is_empty() && media_type.is_none() && thumbnail_data.is_none() {
                                                 continue;
@@ -1667,6 +1877,7 @@ impl WaManager {
                                                 file_name,
                                                 file_size,
                                                 media_url: None,
+                                                reactions: Vec::new(),
                                             };
 
                                             s.messages.entry(chat_jid.clone()).or_default().push(msg_item.clone());
@@ -1840,6 +2051,55 @@ impl WaManager {
                                         }
                                         let ev = WaBackendEvent::Error(format!("Logged out by WhatsApp ({:?}) — re-link your account.", l.reason));
                                         let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    E::PinUpdate(p) => {
+                                        let pinned = p.action.pinned.unwrap_or(false);
+                                        let jid = p.jid.to_string();
+                                        let mut s = state_clone.write().await;
+                                        if let Some(c) = s.chats.get_mut(&jid) {
+                                            c.is_pinned = pinned;
+                                        }
+                                        save_disk_cache(&s);
+                                        let mut list: Vec<ChatContact> = s.chats.values().cloned().collect();
+                                        list.sort_by(|a, b| {
+                                            if a.is_pinned != b.is_pinned {
+                                                return b.is_pinned.cmp(&a.is_pinned);
+                                            }
+                                            b.timestamp.cmp(&a.timestamp)
+                                        });
+                                        drop(s);
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatList(list)));
+                                    }
+
+                                    E::MarkChatAsReadUpdate(m) => {
+                                        let read = m.action.read.unwrap_or(true);
+                                        let jid = m.jid.to_string();
+                                        let mut s = state_clone.write().await;
+                                        if read {
+                                            if let Some(c) = s.chats.get_mut(&jid) {
+                                                c.unread_count = 0;
+                                            }
+                                            if let Some(ms) = s.messages.get_mut(&jid) {
+                                                for msg in ms.iter_mut() {
+                                                    if !msg.from_me {
+                                                        msg.status = "read".to_string();
+                                                    }
+                                                }
+                                            }
+                                            save_disk_cache(&s);
+                                        }
+                                    }
+
+                                    E::DeleteMessageForMeUpdate(d) => {
+                                        let jid = d.chat_jid.to_string();
+                                        let mid = d.message_id.clone();
+                                        let mut s = state_clone.write().await;
+                                        if let Some(ms) = s.messages.get_mut(&jid) {
+                                            mark_message_deleted(ms, &mid);
+                                        }
+                                        save_disk_cache(&s);
+                                        drop(s);
                                     }
 
                                     _ => {}

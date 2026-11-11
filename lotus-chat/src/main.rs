@@ -343,6 +343,20 @@ fn main() {
         match event {
             Event::UserEvent(user_event) => match user_event {
                 UserAppEvent::WaEvent(wa_ev) => {
+                    // macOS notification for live incoming messages while the
+                    // window is hidden (dock/tray usage).
+                    if let WaBackendEvent::NewMessage(item) = &wa_ev {
+                        if !item.from_me && !is_main_visible {
+                            let body: String = item.text.chars().take(140).collect();
+                            let _ = mac_notification_sys::send_notification(
+                                if item.sender_name.is_empty() { "WhatsApp" } else { &item.sender_name },
+                                None,
+                                &body,
+                                None,
+                            );
+                        }
+                    }
+
                     // Dispatch to both Main WebView and OpenHoy Panel WebView
                     if let Ok(json_str) = serde_json::to_string(&wa_ev) {
                         let js = format!("if (window.__lotus_emit_event) {{ window.__lotus_emit_event('wa_event', {}); }}", json_str);
@@ -416,6 +430,48 @@ fn main() {
                                 if let Some(phone) = msg.args.get(0).and_then(|v| v.as_str()) {
                                     let _ = wa_manager.cmd_tx.try_send(WaCommand::RequestPairCode {
                                         phone: phone.to_string(),
+                                    });
+                                }
+                            }
+                            "send-reaction" => {
+                                if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let arg = |i: usize| {
+                                        msg.args
+                                            .get(i)
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("")
+                                            .to_string()
+                                    };
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::SendReaction {
+                                        chat_jid: chat_jid.to_string(),
+                                        msg_id: arg(1),
+                                        from_me: msg.args.get(2).and_then(|v| v.as_bool()).unwrap_or(false),
+                                        sender_jid: arg(3),
+                                        emoji: arg(4),
+                                    });
+                                }
+                            }
+                            "revoke-message" => {
+                                if let (Some(chat_jid), Some(msg_id)) = (
+                                    msg.args.get(0).and_then(|v| v.as_str()),
+                                    msg.args.get(1).and_then(|v| v.as_str()),
+                                ) {
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::RevokeMessage {
+                                        chat_jid: chat_jid.to_string(),
+                                        msg_id: msg_id.to_string(),
+                                    });
+                                }
+                            }
+                            "edit-message" => {
+                                if let (Some(chat_jid), Some(msg_id)) = (
+                                    msg.args.get(0).and_then(|v| v.as_str()),
+                                    msg.args.get(1).and_then(|v| v.as_str()),
+                                ) {
+                                    let new_text = msg.args.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::EditMessage {
+                                        chat_jid: chat_jid.to_string(),
+                                        msg_id: msg_id.to_string(),
+                                        new_text,
                                     });
                                 }
                             }
