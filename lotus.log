@@ -39,3 +39,13 @@ Lotus Chat running with Native WhatsApp protocol engine and OpenHoy menu bar pan
 [Lotus WA] HistorySync processed: 131 active chats, 3728 messages synced (sync_type: 2)
 [Lotus WA] HistorySync received! sync_type: 2
 [Lotus WA] HistorySync processed: 62 active chats, 1766 messages synced (sync_type: 2)
+Starting Lotus Chat Official WhatsApp Edition from root: "/Volumes/APFS X9/antigravity/Lotus/Lotus Chat/Lotus Chat.app/Contents/Resources"
+[Lotus WA] Initializing session database at "/Users/saivinaykumarreddyvavilla/.lotus_chat/session.db"
+Lotus Chat running with Native WhatsApp protocol engine and OpenHoy menu bar panel...
+[Lotus WA] Connected as Some("~~") (Some("919121669562:12@s.whatsapp.net"))
+[Lotus WA] Requesting on-demand history for 176265508180090@lid
+Starting Lotus Chat Official WhatsApp Edition from root: "/Volumes/APFS X9/antigravity/Lotus/Lotus Chat/Lotus Chat.app/Contents/Resources"
+[Lotus WA] Initializing session database at "/Users/saivinaykumarreddyvavilla/.lotus_chat/session.db"
+Lotus Chat running with Native WhatsApp protocol engine and OpenHoy menu bar panel...
+[Lotus WA] Connected as Some("~~") (Some("919121669562:12@s.whatsapp.net"))
+[Lotus WA] Requesting on-demand history for 176265508180090@lid

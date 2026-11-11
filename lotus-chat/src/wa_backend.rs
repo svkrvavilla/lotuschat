@@ -81,6 +81,7 @@ pub enum WaCommand {
     PresenceSubscribe { jid: String },
     PresenceUnsubscribe { jid: String },
     RequestPairCode { phone: String },
+    NewChat { phone: String, name: String },
     Relink,
 }
 
@@ -793,6 +794,65 @@ impl WaManager {
                                         }
                                     }
 
+                                    WaCommand::NewChat { phone, name } => {
+                                        let digits: String = phone.chars().filter(|c| c.is_ascii_digit()).collect();
+                                        let jid_str = format!("{}@s.whatsapp.net", digits);
+                                        if digits.len() < 8 {
+                                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error("Enter the full number incl. country code, e.g. 919121669562.".to_string())));
+                                        } else if let Ok(jid) = jid_str.parse::<Jid>() {
+                                            match client.contacts().is_on_whatsapp(&[jid.clone()]).await {
+                                                Ok(results) => {
+                                                    let registered = results.first().map(|r| r.is_registered).unwrap_or(false);
+                                                    if registered {
+                                                        let now = SystemTime::now()
+                                                            .duration_since(UNIX_EPOCH)
+                                                            .unwrap_or_default()
+                                                            .as_secs();
+                                                        {
+                                                            let mut s = state_clone.write().await;
+                                                            let display = {
+                                                                let n = name.trim();
+                                                                if n.is_empty() {
+                                                                    format_phone_number(&digits)
+                                                                } else {
+                                                                    n.to_string()
+                                                                }
+                                                            };
+                                                            s.chats.entry(jid_str.clone()).or_insert_with(|| ChatContact {
+                                                                jid: jid_str.clone(),
+                                                                name: display,
+                                                                push_name: None,
+                                                                avatar_url: None,
+                                                                last_message: None,
+                                                                timestamp: now,
+                                                                unread_count: 0,
+                                                                is_pinned: false,
+                                                                is_online: false,
+                                                                is_group: false,
+                                                                is_channel: false,
+                                                            });
+                                                            save_disk_cache(&s);
+                                                            let mut list: Vec<ChatContact> = s.chats.values().cloned().collect();
+                                                            list.sort_by(|a, b| {
+                                                                if a.is_pinned != b.is_pinned {
+                                                                    return b.is_pinned.cmp(&a.is_pinned);
+                                                                }
+                                                                b.timestamp.cmp(&a.timestamp)
+                                                            });
+                                                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatList(list)));
+                                                        }
+                                                        println!("[Lotus WA] New chat created with {}", jid_str);
+                                                    } else {
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("{} is not registered on WhatsApp", digits))));
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Number lookup failed: {}", e))));
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     WaCommand::Relink => {
                                         println!("[Lotus WA] Relink initiated: aborting current session to start fresh pairing...");
                                         should_relink = true;
@@ -854,6 +914,60 @@ impl WaManager {
                                             }
                                             save_disk_cache(&s);
                                         }
+
+                                        // Backfill group names from metadata (rate-limited, most recent
+                                        // first) so group chats show real subjects instead of JIDs.
+                                        let bf_client = client.clone();
+                                        let bf_state = state_clone.clone();
+                                        let bf_proxy = app_event_proxy.clone();
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+                                            let groups: Vec<String> = {
+                                                let s = bf_state.read().await;
+                                                let mut g: Vec<(String, u64)> = s
+                                                    .chats
+                                                    .values()
+                                                    .filter(|c| c.is_group)
+                                                    .map(|c| (c.jid.clone(), c.timestamp))
+                                                    .collect();
+                                                g.sort_by(|a, b| b.1.cmp(&a.1));
+                                                g.into_iter().take(40).map(|(j, _)| j).collect()
+                                            };
+                                            for gid in groups {
+                                                if let Ok(jid) = gid.parse::<Jid>() {
+                                                    match bf_client.groups().fetch_metadata(&jid).await {
+                                                        Ok(meta) => {
+                                                            let list = {
+                                                                let mut s = bf_state.write().await;
+                                                                if let Some(subject) = meta.subject.as_deref() {
+                                                                    let subject = subject.trim();
+                                                                    if !subject.is_empty() {
+                                                                        if let Some(c) = s.chats.get_mut(&gid) {
+                                                                            c.name = subject.to_string();
+                                                                        }
+                                                                        s.pushnames.insert(gid.clone(), subject.to_string());
+                                                                    }
+                                                                }
+                                                                let mut list: Vec<ChatContact> = s.chats.values().cloned().collect();
+                                                                list.sort_by(|a, b| {
+                                                                    if a.is_pinned != b.is_pinned {
+                                                                        return b.is_pinned.cmp(&a.is_pinned);
+                                                                    }
+                                                                    b.timestamp.cmp(&a.timestamp)
+                                                                });
+                                                                list
+                                                            };
+                                                            let _ = bf_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatList(list)));
+                                                        }
+                                                        Err(e) => {
+                                                            eprintln!("[Lotus WA] Group metadata fetch failed for {}: {:?}", gid, e);
+                                                        }
+                                                    }
+                                                    tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+                                                }
+                                            }
+                                            println!("[Lotus WA] Group metadata backfill complete");
+                                        });
                                         let ev = WaBackendEvent::Connected { phone: pn_str, push_name: name };
                                         let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
                                     }
@@ -959,6 +1073,20 @@ impl WaManager {
                                                     let sender_name = if from_me {
                                                         "You".to_string()
                                                     } else {
+                                                        // Remember pushnames from history so chat names
+                                                        // resolve later (store under the sender JID and,
+                                                        // for DMs, the chat JID — they can differ via
+                                                        // LID addressing).
+                                                        if let Some(pn) = web_msg.push_name.as_deref() {
+                                                            if !pn.trim().is_empty() {
+                                                                let trimmed = pn.trim().to_string();
+                                                                s.pushnames.insert(sender_jid.clone(), trimmed.clone());
+                                                                s.pushnames.insert(sender_jid.split('@').next().unwrap_or(&sender_jid).to_string(), trimmed.clone());
+                                                                if !chat_jid.ends_with("@g.us") && !chat_jid.ends_with("@newsletter") {
+                                                                    s.pushnames.insert(chat_jid.clone(), trimmed.clone());
+                                                                }
+                                                            }
+                                                        }
                                                         resolve_display_name(
                                                             &sender_jid,
                                                             web_msg.push_name.as_deref(),
@@ -1089,7 +1217,16 @@ impl WaManager {
                                             }
 
                                             if !inbound.info.push_name.is_empty() {
-                                                s.pushnames.insert(sender_jid.clone(), inbound.info.push_name.to_string());
+                                                let pn = inbound.info.push_name.trim().to_string();
+                                                if !pn.is_empty() {
+                                                    s.pushnames.insert(sender_jid.clone(), pn.clone());
+                                                    s.pushnames.insert(sender_jid.split('@').next().unwrap_or(&sender_jid).to_string(), pn.clone());
+                                                    if !chat_jid.ends_with("@g.us") && !chat_jid.ends_with("@newsletter") {
+                                                        // DM counterpart: keep the name reachable from the
+                                                        // chat JID too (LID vs phone-number addressing).
+                                                        s.pushnames.insert(chat_jid.clone(), pn);
+                                                    }
+                                                }
                                             }
 
                                             let sender_name = if from_me {
@@ -1147,7 +1284,15 @@ impl WaManager {
 
                                             entry.last_message = Some(msg_item.text.clone());
                                             entry.timestamp = timestamp;
-                                            if !from_me {
+                                            // Only live messages (last 2 minutes) count as unread;
+                                            // offline/history backfill must not inflate the badge.
+                                            let is_recent = SystemTime::now()
+                                                .duration_since(UNIX_EPOCH)
+                                                .unwrap_or_default()
+                                                .as_secs()
+                                                .saturating_sub(timestamp)
+                                                < 120;
+                                            if !from_me && is_recent {
                                                 entry.unread_count += 1;
                                             }
 

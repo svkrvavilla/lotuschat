@@ -403,6 +403,15 @@ fn main() {
                                     });
                                 }
                             }
+                            "new-chat" => {
+                                if let Some(phone) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let name = msg.args.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::NewChat {
+                                        phone: phone.to_string(),
+                                        name,
+                                    });
+                                }
+                            }
                             "pair-code" => {
                                 if let Some(phone) = msg.args.get(0).and_then(|v| v.as_str()) {
                                     let _ = wa_manager.cmd_tx.try_send(WaCommand::RequestPairCode {

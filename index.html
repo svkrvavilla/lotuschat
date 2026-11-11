@@ -1958,8 +1958,8 @@
       <h2 style="font-size: 20px; font-weight: 700;">Start New Conversation</h2>
       <p style="font-size: 13px; color: var(--text-muted);">Add any contact name and start chatting dynamically.</p>
       
-      <input type="text" class="modal-input" id="new-contact-name" placeholder="Contact or Group Name (e.g. Alex, Mom, Work Team)" />
-      <input type="text" class="modal-input" id="new-contact-snippet" placeholder="First message / note (optional)" />
+      <input type="tel" class="modal-input" id="new-contact-phone" placeholder="Phone number incl. country code (e.g. 919121669562)" />
+      <input type="text" class="modal-input" id="new-contact-name" placeholder="Display name (optional — used until they message you)" />
       
       <div style="display: flex; gap: 8px;">
         <button class="filter-chip active" id="chip-type-direct">Direct Chat</button>
@@ -2911,55 +2911,25 @@
       document.getElementById('chip-type-direct').classList.remove('active');
     };
 
+    document.getElementById('chip-type-group').onclick = function() {
+      showToast('Group creation arrives with the media update');
+    };
+
     document.getElementById('btn-submit-new-chat').onclick = () => {
+      const phoneInput = document.getElementById('new-contact-phone');
       const nameInput = document.getElementById('new-contact-name');
-      const snippetInput = document.getElementById('new-contact-snippet');
-      const name = nameInput.value.trim();
-      if (!name) return;
-
-      const colors = [
-        'linear-gradient(135deg, #10b981, #059669)',
-        'linear-gradient(135deg, #3b82f6, #1d4ed8)',
-        'linear-gradient(135deg, #8b5cf6, #6d28d9)',
-        'linear-gradient(135deg, #ec4899, #be185d)',
-        'linear-gradient(135deg, #f59e0b, #d97706)'
-      ];
-      const randomColor = colors[Math.floor(Math.random() * colors.length)];
-      const initials = name.split(' ').map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'CC';
-
-      const newChat = {
-        id: 'chat-' + Date.now(),
-        name: name,
-        avatarBg: randomColor,
-        avatarInitials: initials,
-        verified: false,
-        isGroup: selectedChatTypeGroup,
-        online: true,
-        pinned: false,
-        unread: 0,
-        time: 'Just now',
-        lastSnippet: snippetInput.value.trim() || 'Conversation started',
-        messages: []
-      };
-
-      if (snippetInput.value.trim()) {
-        newChat.messages.push({
-          id: 'msg-' + Date.now(),
-          sender: name,
-          text: snippetInput.value.trim(),
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          isMe: false
-        });
+      const phone = (phoneInput.value || '').replace(/[^0-9]/g, '');
+      if (phone.length < 8) {
+        showToast('Enter the full number incl. country code, e.g. 919121669562');
+        return;
       }
-
-      chatsStore.unshift(newChat);
-      savePersistedData();
-      modalNewChat.classList.remove('active');
-      nameInput.value = '';
-      snippetInput.value = '';
-
-      renderChatsList();
-      selectChat(newChat.id);
+      if (window.ipcRenderer) {
+        window.ipcRenderer.send('new-chat', phone, nameInput.value.trim());
+        modalNewChat.classList.remove('active');
+        phoneInput.value = '';
+        nameInput.value = '';
+        showToast('Checking the number and creating the chat…');
+      }
     };
 
     // Delete Chat Button
@@ -3047,13 +3017,25 @@
       });
     });
 
+    // Dock navigation: real filters / honest feature states
+    function applyDockFilter(f) {
+      document.getElementById('tab-chats').classList.toggle('active', f !== 'groups');
+      document.getElementById('tab-groups').classList.toggle('active', f === 'groups');
+      document.querySelectorAll('.filter-chip[data-filter]').forEach(c => c.classList.toggle('active', c.dataset.filter === f));
+      renderChatsList(f, document.getElementById('search-input').value);
+    }
+    document.getElementById('tab-chats').onclick = () => applyDockFilter('all');
+    document.getElementById('tab-groups').onclick = () => applyDockFilter('groups');
+    document.getElementById('tab-calls').onclick = () => showToast('Calls: live call alerts arrive in the calls update');
+    document.getElementById('tab-status').onclick = () => showToast('Status updates are coming soon');
+    document.getElementById('tab-starred').onclick = () => showToast('Starred messages are coming soon');
+
     // Popover Toggles
     const attachBtn = document.getElementById('btn-attachment');
     const attachPopover = document.getElementById('attachment-popover');
     attachBtn.onclick = (e) => {
       e.stopPropagation();
-      attachPopover.classList.toggle('active');
-      emojiPopover.classList.remove('active');
+      showToast('Photo & document sharing ships in the media update');
     };
 
     const emojiBtn = document.getElementById('btn-emoji');
@@ -3093,26 +3075,15 @@
       };
     });
 
-    // Audio & Video Call Actions (VisionOS Call HUD)
+    // Audio & Video Call Actions (honest state until the calls stack ships)
     document.getElementById('btn-audio-call').onclick = () => {
-      const bottomTitle = document.getElementById('bottom-title');
-      const bottomSub = document.getElementById('bottom-sub');
-      const bottomIcon = document.getElementById('bottom-icon');
-      const chat = chatsStore.find(c => c.id === currentChatId);
       audioEngine.playTone(523.25, 'sine', 0.2);
-
-      bottomIcon.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>`;
-      bottomTitle.textContent = `Call Connected: ${chat ? chat.name : 'Unknown'}`;
-      bottomSub.textContent = "Spatial Audio Call Active • 00:01 • Tap to End";
+      showToast('Voice calls are coming in the calls update');
     };
 
     document.getElementById('btn-video-call').onclick = () => {
-      const bottomTitle = document.getElementById('bottom-title');
-      const bottomSub = document.getElementById('bottom-sub');
-      const chat = chatsStore.find(c => c.id === currentChatId);
       audioEngine.playTone(659.25, 'sine', 0.2);
-      bottomTitle.textContent = `Spatial Video Call: ${chat ? chat.name : 'Unknown'}`;
-      bottomSub.textContent = "720p HD Stream Active • Low Latency Direct Feed";
+      showToast('Video calls are coming in the calls update');
     };
 
     // Bottom info button
