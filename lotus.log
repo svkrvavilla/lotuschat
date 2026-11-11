@@ -11,3 +11,31 @@ Starting Lotus Chat Official WhatsApp Edition from root: "/Volumes/APFS X9/antig
 [Lotus WA] Initializing session database at "/Users/saivinaykumarreddyvavilla/.lotus_chat/session.db"
 Lotus Chat running with Native WhatsApp protocol engine and OpenHoy menu bar panel...
 [Lotus WA] Pairing QR Code generated
+[Lotus WA] Pairing QR Code generated
+[Lotus WA] Pairing QR Code generated
+[Lotus WA] Pairing QR Code generated
+[Lotus WA] Pairing QR Code generated
+[Lotus WA] Pairing QR Code generated
+[Lotus WA] Pairing refs exhausted — respawning bot for a fresh QR batch...
+[Lotus WA] Initializing session database at "/Users/saivinaykumarreddyvavilla/.lotus_chat/session.db"
+[Lotus WA] Pairing QR Code generated
+[Lotus WA] Device pair success event received!
+[Lotus WA] HistorySync received! sync_type: 1
+[Lotus WA] HistorySync processed: 0 active chats, 0 messages synced (sync_type: 1)
+[Lotus WA] HistorySync received! sync_type: 4
+[Lotus WA] HistorySync processed: 0 active chats, 0 messages synced (sync_type: 4)
+[Lotus WA] Connected as Some("~~") (Some("919121669562:12@s.whatsapp.net"))
+[Lotus WA] HistorySync received! sync_type: 5
+[Lotus WA] HistorySync processed: 35 active chats, 0 messages synced (sync_type: 5)
+[Lotus WA] HistorySync received! sync_type: 0
+[Lotus WA] HistorySync processed: 400 active chats, 243 messages synced (sync_type: 0)
+[Lotus WA] HistorySync received! sync_type: 3
+[Lotus WA] HistorySync processed: 86 active chats, 2040 messages synced (sync_type: 3)
+[Lotus WA] HistorySync received! sync_type: 2
+[Lotus WA] HistorySync processed: 93 active chats, 3514 messages synced (sync_type: 2)
+[Lotus WA] HistorySync received! sync_type: 2
+[Lotus WA] HistorySync processed: 72 active chats, 3635 messages synced (sync_type: 2)
+[Lotus WA] HistorySync received! sync_type: 2
+[Lotus WA] HistorySync processed: 131 active chats, 3728 messages synced (sync_type: 2)
+[Lotus WA] HistorySync received! sync_type: 2
+[Lotus WA] HistorySync processed: 62 active chats, 1766 messages synced (sync_type: 2)

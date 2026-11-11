@@ -105,6 +105,8 @@ pub struct WaEngineState {
     pub lid_pn_map: HashMap<String, String>,
     /// Raw ids (phone number and LID) that refer to the user's own account.
     pub self_jids: HashSet<String>,
+    /// Chats already asked from the phone via on-demand history (per session).
+    pub on_demand_requested: HashSet<String>,
 }
 
 pub struct WaManager {
@@ -500,6 +502,7 @@ impl WaManager {
             pushnames: cached.pushnames,
             lid_pn_map: lid_map,
             self_jids: self_set,
+            on_demand_requested: HashSet::new(),
         }));
 
         let state_clone = state.clone();
@@ -660,12 +663,32 @@ impl WaManager {
                                     }
 
                                     WaCommand::GetMessages { chat_jid } => {
-                                        let s = state_clone.read().await;
-                                        let msgs = s.messages.get(&chat_jid).cloned().unwrap_or_default();
+                                        let (msgs, should_fetch) = {
+                                            let mut s = state_clone.write().await;
+                                            let msgs = s.messages.get(&chat_jid).cloned().unwrap_or_default();
+                                            // Sparse chat: pull its history from the phone on demand
+                                            // (once per chat per session to stay inside rate limits).
+                                            let should_fetch = msgs.len() < 3
+                                                && !chat_jid.ends_with("@newsletter")
+                                                && s.on_demand_requested.insert(chat_jid.clone());
+                                            (msgs, should_fetch)
+                                        };
                                         let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatMessages {
-                                            chat_jid,
+                                            chat_jid: chat_jid.clone(),
                                             messages: msgs,
                                         }));
+                                        if should_fetch {
+                                            println!("[Lotus WA] Requesting on-demand history for {}", chat_jid);
+                                            let client = client.clone();
+                                            let jid_for_task = chat_jid.clone();
+                                            tokio::spawn(async move {
+                                                if let Ok(jid) = jid_for_task.parse::<Jid>() {
+                                                    if let Err(e) = client.fetch_message_history(&jid, "", false, 0, 50).await {
+                                                        eprintln!("[Lotus WA] On-demand history failed for {}: {:?}", jid_for_task, e);
+                                                    }
+                                                }
+                                            });
+                                        }
                                     }
 
                                     WaCommand::MarkRead { chat_jid } => {
@@ -980,6 +1003,13 @@ impl WaManager {
                                                 existing.extend(chat_messages);
                                                 existing.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
                                                 existing.dedup_by(|a, b| a.id == b.id);
+                                                // Push the merged history to the UI so open chats
+                                                // refresh as soon as their payloads land.
+                                                let ev = WaBackendEvent::ChatMessages {
+                                                    chat_jid: chat_jid.clone(),
+                                                    messages: existing.clone(),
+                                                };
+                                                let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
                                             }
 
                                             // Retain any active conversation that has activity
