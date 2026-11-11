@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::download::{DownloadLimits, DownloadParams, MediaType};
+use whatsapp_rust::features::{ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
 use whatsapp_rust::media::{self, AudioOptions, DocumentOptions, ImageOptions, VideoOptions};
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::store::SqliteStore;
@@ -435,6 +436,61 @@ fn mark_message_deleted(ms: &mut [ChatMessageItem], target_id: &str) {
             m.media_type = None;
             m.thumbnail_data = None;
             m.media_url = None;
+        }
+    }
+}
+
+/// Fetch and cache the profile/group picture for one chat, then refresh the list.
+async fn fetch_avatar(
+    client: &Arc<Client>,
+    media_dir: &PathBuf,
+    jid_str: &str,
+    is_group: bool,
+    state: &Arc<RwLock<WaEngineState>>,
+    proxy: &tao::event_loop::EventLoopProxy<crate::UserAppEvent>,
+) {
+    if let Ok(jid) = jid_str.parse::<Jid>() {
+        let target = if is_group {
+            ProfilePictureTarget::Group(&jid)
+        } else {
+            ProfilePictureTarget::Contact(&jid)
+        };
+        let request = ProfilePictureRequest::new(target, ProfilePictureType::Preview);
+        match client.pictures().lookup(request).await {
+            Ok(outcome) => {
+                if let Some(pic) = outcome.found() {
+                    let fname = format!("avatar_{}.jpg", sanitize_filename_part(jid_str));
+                    let path = media_dir.join(&fname);
+                    if !path.exists() {
+                        let req = whatsapp_rust::wacore::net::HttpRequest::get(&pic.url);
+                        match client.http_client().execute(req).await {
+                            Ok(resp) if resp.status_code == 200 => {
+                                let _ = std::fs::write(&path, &resp.body);
+                            }
+                            _ => return,
+                        }
+                    }
+                    let url_rel = format!("media/{}", fname);
+                    {
+                        let mut s = state.write().await;
+                        if let Some(c) = s.chats.get_mut(jid_str) {
+                            c.avatar_url = Some(url_rel.clone());
+                        }
+                        save_disk_cache(&s);
+                        let mut list: Vec<ChatContact> = s.chats.values().cloned().collect();
+                        list.sort_by(|a, b| {
+                            if a.is_pinned != b.is_pinned {
+                                return b.is_pinned.cmp(&a.is_pinned);
+                            }
+                            b.timestamp.cmp(&a.timestamp)
+                        });
+                        let _ = proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatList(list)));
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("[Lotus WA] Avatar lookup failed for {}: {:?}", jid_str, e);
+            }
         }
     }
 }
@@ -1056,6 +1112,26 @@ impl WaManager {
                                                 .await;
                                             });
                                         }
+
+                                        // Fetch the avatar for this chat if we don't have it yet.
+                                        let wants_avatar = {
+                                            let s = state_clone.read().await;
+                                            s.chats
+                                                .get(&chat_jid)
+                                                .map(|c| c.avatar_url.is_none())
+                                                .unwrap_or(false)
+                                        };
+                                        if wants_avatar {
+                                            let av_client = client.clone();
+                                            let av_state = state_clone.clone();
+                                            let av_proxy = app_event_proxy.clone();
+                                            let av_dir = media_dir.clone();
+                                            let av_jid = chat_jid.clone();
+                                            let av_group = chat_jid.ends_with("@g.us");
+                                            tokio::spawn(async move {
+                                                fetch_avatar(&av_client, &av_dir, &av_jid, av_group, &av_state, &av_proxy).await;
+                                            });
+                                        }
                                     }
 
                                     WaCommand::MarkRead { chat_jid } => {
@@ -1502,6 +1578,31 @@ impl WaManager {
                                                 }
                                             }
                                             println!("[Lotus WA] Group metadata backfill complete");
+                                        });
+
+                                        // Avatar backfill: profile/group pictures for recent chats.
+                                        let av_client = client.clone();
+                                        let av_state = state_clone.clone();
+                                        let av_proxy = app_event_proxy.clone();
+                                        let av_dir = media_dir.clone();
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
+                                            let targets: Vec<(String, bool)> = {
+                                                let s = av_state.read().await;
+                                                let mut v: Vec<(String, u64, bool)> = s
+                                                    .chats
+                                                    .values()
+                                                    .filter(|c| c.avatar_url.is_none())
+                                                    .map(|c| (c.jid.clone(), c.timestamp, c.is_group))
+                                                    .collect();
+                                                v.sort_by(|a, b| b.1.cmp(&a.1));
+                                                v.into_iter().take(30).map(|(j, _, g)| (j, g)).collect()
+                                            };
+                                            for (jid_str, is_group) in targets {
+                                                fetch_avatar(&av_client, &av_dir, &jid_str, is_group, &av_state, &av_proxy).await;
+                                                tokio::time::sleep(tokio::time::Duration::from_millis(1500)).await;
+                                            }
+                                            println!("[Lotus WA] Avatar backfill complete");
                                         });
                                         let ev = WaBackendEvent::Connected { phone: pn_str, push_name: name };
                                         let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));

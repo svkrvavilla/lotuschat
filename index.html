@@ -2290,7 +2290,7 @@
 
       card.innerHTML = `
         <div class="chat-avatar-wrap">
-          <div class="chat-avatar" style="background: ${chat.avatarBg};">${chat.avatarInitials}</div>
+          <div class="chat-avatar" style="background: ${chat.avatarBg}; position: relative; overflow: hidden;">${chat.avatarImage ? `<img src="${chat.avatarImage}" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;" onerror="this.remove()" />` : ''}<span style="position: relative;">${chat.avatarInitials}</span></div>
           ${chat.online ? '<span class="chat-online-badge"></span>' : ''}
         </div>
         <div class="chat-content">
@@ -2340,8 +2340,14 @@
         }
       }
 
-      document.getElementById('active-chat-avatar').textContent = chat.avatarInitials;
-      document.getElementById('active-chat-avatar').style.background = chat.avatarBg;
+      const activeAvatarEl = document.getElementById('active-chat-avatar');
+      activeAvatarEl.textContent = chat.avatarInitials;
+      if (chat.avatarImage) {
+        activeAvatarEl.innerHTML = `<img src="${chat.avatarImage}" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit;" onerror="this.remove()" />`;
+      } else {
+        activeAvatarEl.textContent = chat.avatarInitials;
+      }
+      activeAvatarEl.style.background = chat.avatarBg;
       document.getElementById('active-chat-name').innerHTML = `
         ${escapeHtml(chat.name)}
         ${chat.verified ? '<span class="verified-badge"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg></span>' : ''}
@@ -3289,6 +3295,7 @@
                   id: c.jid,
                   name: c.name,
                   avatarBg: existing ? existing.avatarBg : 'linear-gradient(135deg, #10b981, #059669)',
+                  avatarImage: c.avatar_url || (existing ? existing.avatarImage : null),
                   avatarInitials: initials || 'WA',
                   verified: false,
                   isGroup: c.jid.includes('@g.us'),
