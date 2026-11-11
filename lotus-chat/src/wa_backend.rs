@@ -5,8 +5,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use whatsapp_rust::prelude::*;
+use whatsapp_rust::download::{DownloadLimits, DownloadParams, MediaType};
+use whatsapp_rust::media::{self, AudioOptions, DocumentOptions, ImageOptions, VideoOptions};
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::store::SqliteStore;
+use whatsapp_rust::upload::UploadOptions;
 use whatsapp_rust::types::events as wa_events;
 use whatsapp_rust::wacore::proto_helpers::MessageExt;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
@@ -43,6 +46,8 @@ pub struct ChatMessageItem {
     pub thumbnail_data: Option<String>, // Base64 data URL
     pub file_name: Option<String>,
     pub file_size: Option<u64>,
+    #[serde(default)]
+    pub media_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -61,6 +66,7 @@ pub enum WaBackendEvent {
     QrCode { code: String, svg: String },
     PairingCode { code: String },
     PairSuccess,
+    MediaReady { chat_jid: String, msg_id: String, media_url: String },
     Connected { phone: Option<String>, push_name: Option<String> },
     Disconnected { reason: String },
     ChatList(Vec<ChatContact>),
@@ -82,6 +88,15 @@ pub enum WaCommand {
     PresenceUnsubscribe { jid: String },
     RequestPairCode { phone: String },
     NewChat { phone: String, name: String },
+    SendMedia {
+        chat_jid: String,
+        data_b64: String,
+        mime: String,
+        file_name: String,
+        caption: String,
+        kind: String,
+        duration: u32,
+    },
     Relink,
 }
 
@@ -108,6 +123,8 @@ pub struct WaEngineState {
     pub self_jids: HashSet<String>,
     /// Chats already asked from the phone via on-demand history (per session).
     pub on_demand_requested: HashSet<String>,
+    /// Raw media-bearing message protos keyed by message id, for downloads.
+    pub media_blobs: HashMap<String, Arc<wa::Message>>,
 }
 
 pub struct WaManager {
@@ -132,6 +149,262 @@ fn is_self_chat(jid: &str, self_jids: &HashSet<String>) -> bool {
     }
     let raw = jid.split('@').next().unwrap_or(jid);
     !raw.is_empty() && self_jids.contains(raw)
+}
+
+/// Build CDN download parameters from any media-bearing message.
+/// Returns (params, file extension, mimetype).
+fn extract_download_params(base: &wa::Message) -> Option<(DownloadParams, String, String)> {
+    let ext_for = |mime: &str, fallback: &str| -> String {
+        let tail = mime.split(';').next().unwrap_or("").rsplit('/').next().unwrap_or("");
+        let cleaned: String = tail.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        if cleaned.is_empty() {
+            fallback.to_string()
+        } else {
+            cleaned.to_string()
+        }
+    };
+
+    if let Some(img) = base.image_message.as_option() {
+        let mime = img.mimetype.as_deref().unwrap_or("image/jpeg").to_string();
+        return Some((
+            DownloadParams::encrypted(
+                img.direct_path.as_deref()?,
+                img.media_key.as_ref()?,
+                img.file_sha256.as_ref()?,
+                img.file_enc_sha256.as_ref()?,
+                img.file_length.unwrap_or(0),
+                MediaType::Image,
+            )
+            .ok()?,
+            ext_for(&mime, "jpg"),
+            mime,
+        ));
+    }
+    if let Some(vid) = base.video_message.as_option() {
+        let mime = vid.mimetype.as_deref().unwrap_or("video/mp4").to_string();
+        return Some((
+            DownloadParams::encrypted(
+                vid.direct_path.as_deref()?,
+                vid.media_key.as_ref()?,
+                vid.file_sha256.as_ref()?,
+                vid.file_enc_sha256.as_ref()?,
+                vid.file_length.unwrap_or(0),
+                MediaType::Video,
+            )
+            .ok()?,
+            ext_for(&mime, "mp4"),
+            mime,
+        ));
+    }
+    if let Some(aud) = base.audio_message.as_option() {
+        let mime = aud.mimetype.as_deref().unwrap_or("audio/ogg; codecs=opus").to_string();
+        return Some((
+            DownloadParams::encrypted(
+                aud.direct_path.as_deref()?,
+                aud.media_key.as_ref()?,
+                aud.file_sha256.as_ref()?,
+                aud.file_enc_sha256.as_ref()?,
+                aud.file_length.unwrap_or(0),
+                MediaType::Audio,
+            )
+            .ok()?,
+            ext_for(&mime, "ogg"),
+            mime,
+        ));
+    }
+    if let Some(doc) = base.document_message.as_option() {
+        let mime = doc.mimetype.as_deref().unwrap_or("application/octet-stream").to_string();
+        let ext = doc
+            .file_name
+            .as_deref()
+            .and_then(|n| n.rsplit('.').next())
+            .map(|e| {
+                let cleaned: String = e.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+                if cleaned.is_empty() { ext_for(&mime, "bin") } else { cleaned }
+            })
+            .unwrap_or_else(|| ext_for(&mime, "bin"));
+        return Some((
+            DownloadParams::encrypted(
+                doc.direct_path.as_deref()?,
+                doc.media_key.as_ref()?,
+                doc.file_sha256.as_ref()?,
+                doc.file_enc_sha256.as_ref()?,
+                doc.file_length.unwrap_or(0),
+                MediaType::Document,
+            )
+            .ok()?,
+            ext,
+            mime,
+        ));
+    }
+    if let Some(st) = base.sticker_message.as_option() {
+        return Some((
+            DownloadParams::encrypted(
+                st.direct_path.as_deref()?,
+                st.media_key.as_ref()?,
+                st.file_sha256.as_ref()?,
+                st.file_enc_sha256.as_ref()?,
+                st.file_length.unwrap_or(0),
+                MediaType::Sticker,
+            )
+            .ok()?,
+            "webp".to_string(),
+            "image/webp".to_string(),
+        ));
+    }
+    None
+}
+
+fn sanitize_filename_part(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect()
+}
+
+/// Download, decrypt and cache one media message, then notify the UI.
+async fn download_and_store(
+    client: &Arc<Client>,
+    media_dir: &PathBuf,
+    chat_jid: &str,
+    msg_id: &str,
+    base: &wa::Message,
+    state: &Arc<RwLock<WaEngineState>>,
+    proxy: &tao::event_loop::EventLoopProxy<crate::UserAppEvent>,
+) {
+    let Some((params, ext, _mime)) = extract_download_params(base) else {
+        return;
+    };
+    let filename = format!("{}.{}", sanitize_filename_part(msg_id), ext);
+    let path = media_dir.join(&filename);
+    if !path.exists() {
+        match client.download(&params, DownloadLimits::default()).await {
+            Ok(bytes) => {
+                if let Err(e) = std::fs::write(&path, &bytes) {
+                    eprintln!("[Lotus WA] Failed to write media cache file: {:?}", e);
+                    return;
+                }
+            }
+            Err(e) => {
+                eprintln!("[Lotus WA] Media download failed for {}: {:?}", msg_id, e);
+                return;
+            }
+        }
+    }
+    {
+        let mut s = state.write().await;
+        if let Some(ms) = s.messages.get_mut(chat_jid) {
+            for m in ms.iter_mut() {
+                if m.id == msg_id {
+                    m.media_url = Some(format!("media/{}", filename));
+                }
+            }
+        }
+    }
+    let ev = WaBackendEvent::MediaReady {
+        chat_jid: chat_jid.to_string(),
+        msg_id: msg_id.to_string(),
+        media_url: format!("media/{}", filename),
+    };
+    let _ = proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+}
+
+/// Generate a small JPEG thumbnail for outgoing images.
+fn jpeg_thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let thumb = img.resize(96, 96, image::imageops::FilterType::Lanczos3);
+    let mut out = std::io::Cursor::new(Vec::new());
+    thumb.write_to(&mut out, image::ImageFormat::Jpeg).ok()?;
+    Some(out.into_inner())
+}
+
+fn build_media_message(
+    kind: &str,
+    mime: &str,
+    file_name: &str,
+    caption: &str,
+    duration: u32,
+    thumb: Option<Vec<u8>>,
+    upload: whatsapp_rust::upload::UploadResponse,
+) -> wa::Message {
+    let cap = caption.trim().to_string();
+    match kind {
+        "image" => {
+            let mut opts = ImageOptions::default();
+            if !cap.is_empty() {
+                opts = opts.with_caption(cap);
+            }
+            if let Some(t) = thumb {
+                opts = opts.with_jpeg_thumbnail(t);
+            }
+            media::image_message(upload, opts)
+        }
+        "video" => {
+            let mut opts = VideoOptions::default();
+            if !cap.is_empty() {
+                opts = opts.with_caption(cap);
+            }
+            if duration > 0 {
+                opts = opts.with_duration_seconds(duration);
+            }
+            if let Some(t) = thumb {
+                opts = opts.with_jpeg_thumbnail(t);
+            }
+            media::video_message(upload, opts)
+        }
+        "voice" => {
+            let mut opts = AudioOptions::default()
+                .with_mimetype(if mime.is_empty() { "audio/mp4".to_string() } else { mime.to_string() })
+                .with_ptt(true);
+            if duration > 0 {
+                opts = opts.with_duration_seconds(duration);
+            }
+            media::audio_message(upload, opts)
+        }
+        "audio" => {
+            let mut opts = AudioOptions::default().with_mimetype(if mime.is_empty() {
+                "audio/ogg; codecs=opus".to_string()
+            } else {
+                mime.to_string()
+            });
+            if duration > 0 {
+                opts = opts.with_duration_seconds(duration);
+            }
+            media::audio_message(upload, opts)
+        }
+        _ => {
+            let mut opts = DocumentOptions::default().with_mimetype(if mime.is_empty() {
+                "application/octet-stream".to_string()
+            } else {
+                mime.to_string()
+            });
+            if !file_name.is_empty() {
+                opts = opts.with_title(file_name.to_string());
+            }
+            if !cap.is_empty() {
+                opts = opts.with_caption(cap);
+            }
+            media::document_message(upload, opts)
+        }
+    }
+}
+
+fn media_item_type(kind: &str) -> Option<String> {
+    match kind {
+        "image" => Some("image".to_string()),
+        "video" => Some("video".to_string()),
+        "voice" | "audio" => Some("audio".to_string()),
+        "document" => Some("document".to_string()),
+        _ => None,
+    }
+}
+
+fn media_label(kind: &str) -> String {
+    match kind {
+        "image" => "📷 Photo".to_string(),
+        "video" => "🎥 Video".to_string(),
+        "voice" | "audio" => "🎤 Voice note".to_string(),
+        _ => "📄 Document".to_string(),
+    }
 }
 
 fn load_disk_cache() -> SavedChatState {
@@ -467,6 +740,7 @@ fn parse_message_payload(
 impl WaManager {
     pub fn start(
         app_event_proxy: tao::event_loop::EventLoopProxy<crate::UserAppEvent>,
+        media_dir: PathBuf,
     ) -> Self {
         let (cmd_tx, cmd_rx) = async_channel::bounded::<WaCommand>(100);
 
@@ -504,6 +778,7 @@ impl WaManager {
             lid_pn_map: lid_map,
             self_jids: self_set,
             on_demand_requested: HashSet::new(),
+            media_blobs: HashMap::new(),
         }));
 
         let state_clone = state.clone();
@@ -630,6 +905,7 @@ impl WaManager {
                                                         thumbnail_data: None,
                                                         file_name: None,
                                                         file_size: None,
+                                                        media_url: None,
                                                     };
 
                                                     {
@@ -688,6 +964,44 @@ impl WaManager {
                                                         eprintln!("[Lotus WA] On-demand history failed for {}: {:?}", jid_for_task, e);
                                                     }
                                                 }
+                                            });
+                                        }
+
+                                        // Queue downloads for recent media in this chat that
+                                        // hasn't been fetched yet.
+                                        let media_targets: Vec<(String, Arc<wa::Message>)> = {
+                                            let s = state_clone.read().await;
+                                            s.messages
+                                                .get(&chat_jid)
+                                                .map(|ms| {
+                                                    ms.iter()
+                                                        .rev()
+                                                        .filter(|m| m.media_url.is_none() && m.media_type.is_some())
+                                                        .filter_map(|m| {
+                                                            s.media_blobs.get(&m.id).map(|b| (m.id.clone(), b.clone()))
+                                                        })
+                                                        .take(10)
+                                                        .collect()
+                                                })
+                                                .unwrap_or_default()
+                                        };
+                                        for (mid, mbase) in media_targets {
+                                            let dl_client = client.clone();
+                                            let dl_state = state_clone.clone();
+                                            let dl_proxy = app_event_proxy.clone();
+                                            let dl_dir = media_dir.clone();
+                                            let dl_chat = chat_jid.clone();
+                                            tokio::spawn(async move {
+                                                download_and_store(
+                                                    &dl_client,
+                                                    &dl_dir,
+                                                    &dl_chat,
+                                                    &mid,
+                                                    &mbase,
+                                                    &dl_state,
+                                                    &dl_proxy,
+                                                )
+                                                .await;
                                             });
                                         }
                                     }
@@ -790,6 +1104,91 @@ impl WaManager {
                                                     eprintln!("[Lotus WA] Pair code request failed: {:?}", e);
                                                     let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Pairing code failed: {e}"))));
                                                 }
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::SendMedia { chat_jid, data_b64, mime, file_name, caption, kind, duration } => {
+                                        use base64::Engine;
+                                        match (
+                                            chat_jid.parse::<Jid>(),
+                                            base64::engine::general_purpose::STANDARD.decode(&data_b64),
+                                        ) {
+                                            (Ok(jid), Ok(bytes)) => {
+                                                let size = bytes.len() as u64;
+                                                let media_type = match kind.as_str() {
+                                                    "image" => MediaType::Image,
+                                                    "video" => MediaType::Video,
+                                                    "audio" | "voice" => MediaType::Audio,
+                                                    _ => MediaType::Document,
+                                                };
+                                                match client.upload(bytes, media_type, UploadOptions::default()).await {
+                                                    Ok(upload) => {
+                                                        let thumb = if kind == "image" {
+                                                            let raw = base64::engine::general_purpose::STANDARD
+                                                                .decode(&data_b64)
+                                                                .unwrap_or_default();
+                                                            jpeg_thumbnail(&raw)
+                                                        } else {
+                                                            None
+                                                        };
+                                                        let msg = build_media_message(&kind, &mime, &file_name, &caption, duration, thumb, upload);
+                                                        match client.send_message(jid, msg.clone()).await {
+                                                            Ok(send_res) => {
+                                                                let msg_id = send_res.message_id.to_string();
+                                                                let now = SystemTime::now()
+                                                                    .duration_since(UNIX_EPOCH)
+                                                                    .unwrap_or_default()
+                                                                    .as_secs();
+                                                                let item = ChatMessageItem {
+                                                                    id: msg_id.clone(),
+                                                                    chat_jid: chat_jid.clone(),
+                                                                    sender_jid: "me".to_string(),
+                                                                    sender_name: "You".to_string(),
+                                                                    text: if caption.trim().is_empty() { media_label(&kind) } else { caption.clone() },
+                                                                    timestamp: now,
+                                                                    from_me: true,
+                                                                    status: "sent".to_string(),
+                                                                    media_type: media_item_type(&kind),
+                                                                    media_duration: if matches!(kind.as_str(), "voice" | "audio" | "video") {
+                                                                        Some(duration as f32)
+                                                                    } else {
+                                                                        None
+                                                                    },
+                                                                    thumbnail_data: None,
+                                                                    file_name: if kind == "document" { Some(file_name.clone()) } else { None },
+                                                                    file_size: Some(size),
+                                                                    media_url: None,
+                                                                };
+
+                                                                {
+                                                                    let mut s = state_clone.write().await;
+                                                                    s.media_blobs.insert(msg_id.clone(), Arc::new(msg));
+                                                                    s.messages.entry(chat_jid.clone()).or_default().push(item.clone());
+                                                                    if let Some(c) = s.chats.get_mut(&chat_jid) {
+                                                                        c.last_message = Some(item.text.clone());
+                                                                        c.timestamp = now;
+                                                                    }
+                                                                    save_disk_cache(&s);
+                                                                }
+                                                                let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::NewMessage(item)));
+                                                                println!("[Lotus WA] Media sent to {} ({})", chat_jid, kind);
+                                                            }
+                                                            Err(e) => {
+                                                                eprintln!("[Lotus WA] Media send failed: {:?}", e);
+                                                                let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Failed to send {}: {}", kind, e))));
+                                                            }
+                                                        }
+                                                    }
+                                                    Err(e) => {
+                                                        eprintln!("[Lotus WA] Media upload failed: {:?}", e);
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Upload failed: {}", e))));
+                                                    }
+                                                }
+                                            }
+                                            (jid_err, data_err) => {
+                                                eprintln!("[Lotus WA] SendMedia bad request: jid={:?} data={:?}", jid_err.err(), data_err.err());
+                                                let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error("Could not process the attachment.".to_string())));
                                             }
                                         }
                                     }
@@ -1099,6 +1498,11 @@ impl WaManager {
                                                         let base = raw_msg.get_base_message();
                                                         let (text, media_type, media_duration, thumbnail_data, file_name, file_size) = parse_message_payload(base);
 
+                                                        if media_type.is_some() {
+                                                            s.media_blobs
+                                                                .insert(msg_id.clone(), Arc::new(base.clone()));
+                                                        }
+
                                                         if text.trim().is_empty() && media_type.is_none() && thumbnail_data.is_none() {
                                                             continue;
                                                         }
@@ -1117,6 +1521,7 @@ impl WaManager {
                                                             thumbnail_data,
                                                             file_name,
                                                             file_size,
+                                                            media_url: None,
                                                         });
                                                         msg_count += 1;
                                                     }
@@ -1199,7 +1604,6 @@ impl WaManager {
 
                                             let base = inbound.message.get_base_message();
                                             let (text, media_type, media_duration, thumbnail_data, file_name, file_size) = parse_message_payload(base);
-
                                             if text.trim().is_empty() && media_type.is_none() && thumbnail_data.is_none() {
                                                 continue;
                                             }
@@ -1247,6 +1651,7 @@ impl WaManager {
                                                 &s.lid_pn_map,
                                             );
 
+                                            let has_media = media_type.is_some();
                                             let msg_item = ChatMessageItem {
                                                 id: id.clone(),
                                                 chat_jid: chat_jid.clone(),
@@ -1261,9 +1666,13 @@ impl WaManager {
                                                 thumbnail_data,
                                                 file_name,
                                                 file_size,
+                                                media_url: None,
                                             };
 
                                             s.messages.entry(chat_jid.clone()).or_default().push(msg_item.clone());
+                                            if has_media {
+                                                s.media_blobs.insert(id.clone(), Arc::new(base.clone()));
+                                            }
 
                                             let is_group = chat_jid.ends_with("@g.us");
                                             let is_channel = chat_jid.ends_with("@newsletter");
@@ -1298,6 +1707,29 @@ impl WaManager {
 
                                             save_disk_cache(&s);
                                             let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::NewMessage(msg_item)));
+
+                                            // Auto-download media that just arrived live
+                                            if has_media {
+                                                let dl_client = client.clone();
+                                                let dl_state = state_clone.clone();
+                                                let dl_proxy = app_event_proxy.clone();
+                                                let dl_dir = media_dir.clone();
+                                                let dl_chat = chat_jid.clone();
+                                                let dl_id = id.clone();
+                                                let dl_base = base.clone();
+                                                tokio::spawn(async move {
+                                                    download_and_store(
+                                                        &dl_client,
+                                                        &dl_dir,
+                                                        &dl_chat,
+                                                        &dl_id,
+                                                        &dl_base,
+                                                        &dl_state,
+                                                        &dl_proxy,
+                                                    )
+                                                    .await;
+                                                });
+                                            }
                                         }
                                     }
 

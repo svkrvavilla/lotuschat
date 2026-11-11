@@ -49,3 +49,7 @@ Starting Lotus Chat Official WhatsApp Edition from root: "/Volumes/APFS X9/antig
 Lotus Chat running with Native WhatsApp protocol engine and OpenHoy menu bar panel...
 [Lotus WA] Connected as Some("~~") (Some("919121669562:12@s.whatsapp.net"))
 [Lotus WA] Requesting on-demand history for 176265508180090@lid
+[Lotus WA] Group metadata fetch failed for 120363048113880731@g.us: Iq(ServerError { code: 404, text: item-not-found, error_type: None, backoff: None, response: <iq from=120363048113880731@g.us type=error id=id#d18e2a9f5f910443 attrs=3 children=1[<error code=404 text=item-not-found attrs=2 body=none>]> })
+[Lotus WA] Group metadata fetch failed for 120363296536663791@g.us: Iq(ServerError { code: 404, text: item-not-found, error_type: None, backoff: None, response: <iq from=120363296536663791@g.us type=error id=id#7478839ab5a1cc7f attrs=3 children=1[<error code=404 text=item-not-found attrs=2 body=none>]> })
+[Lotus WA] Group metadata fetch failed for 120363046676999671@g.us: Iq(ServerError { code: 403, text: forbidden, error_type: None, backoff: None, response: <iq from=120363046676999671@g.us type=error id=id#c1ae28049912704e attrs=3 children=1[<error code=403 text=forbidden attrs=2 body=none>]> })
+[Lotus WA] Group metadata backfill complete

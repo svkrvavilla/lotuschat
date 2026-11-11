@@ -2139,13 +2139,13 @@
         return new Promise((resolve) => {
           if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
             this.mediaRecorder.onstop = () => {
-              const blob = new Blob(this.recordedChunks, { type: 'audio/webm' });
+              const blob = new Blob(this.recordedChunks, { type: this.mediaRecorder.mimeType || 'audio/mp4' });
               const audioUrl = URL.createObjectURL(blob);
               if (this.audioStream) {
                 this.audioStream.getTracks().forEach(t => t.stop());
                 this.audioStream = null;
               }
-              resolve(audioUrl);
+              resolve({ audioUrl, blob });
             };
             this.mediaRecorder.stop();
           } else {
@@ -2389,24 +2389,32 @@
         const isSticker = msg.media_type === 'sticker';
 
         if (isVoice) {
-          contentHtml = `
-            <div class="voice-note-card">
-              <button class="voice-play-btn" onclick="playVoiceMessage('${msg.id}')">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-              </button>
-              <div class="voice-waveform-area">
-                <div class="waveform-bars" id="wave-${msg.id}">
-                  ${generateWaveformBars()}
-                </div>
-                <div class="voice-meta-row">
-                  <span id="time-${msg.id}">0:00 / ${msg.voiceDuration || '0:10'}</span>
-                  <span class="voice-speed-chip">1x</span>
+          if (msg.media_url) {
+            contentHtml = `
+              <div class="voice-note-card" style="padding: 8px 10px;">
+                <audio controls preload="metadata" src="${msg.media_url}" style="width: 235px; height: 38px;"></audio>
+              </div>
+            `;
+          } else {
+            contentHtml = `
+              <div class="voice-note-card">
+                <button class="voice-play-btn" onclick="playVoiceMessage('${msg.id}')">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                </button>
+                <div class="voice-waveform-area">
+                  <div class="waveform-bars" id="wave-${msg.id}">
+                    ${generateWaveformBars()}
+                  </div>
+                  <div class="voice-meta-row">
+                    <span id="time-${msg.id}">0:00 / ${msg.voiceDuration || '0:10'}</span>
+                    <span class="voice-speed-chip">1x</span>
+                  </div>
                 </div>
               </div>
-            </div>
-          `;
+            `;
+          }
         } else if (isImage) {
-          const imgSrc = msg.thumbnail_data || msg.photoUrl;
+          const imgSrc = msg.media_url || msg.thumbnail_data || msg.photoUrl;
           contentHtml = `
             <div class="photo-msg-card ${imgSrc ? 'has-media' : ''}">
               ${imgSrc ? `<img src="${imgSrc}" class="photo-msg-img" alt="Photo" />` : `
@@ -2421,6 +2429,14 @@
         } else if (isVideo) {
           const thumbSrc = msg.thumbnail_data;
           const durStr = msg.media_duration ? `${Math.round(msg.media_duration)}s` : '';
+          if (msg.media_url) {
+            contentHtml = `
+              <div class="video-msg-card has-media">
+                <video controls preload="metadata" src="${msg.media_url}" ${thumbSrc ? `poster="${thumbSrc}"` : ''} class="video-msg-img"></video>
+              </div>
+              ${msg.text && msg.text !== '🎥 Video' ? `<div class="media-caption-text">${escapeHtml(msg.text)}</div>` : ''}
+            `;
+          } else {
           contentHtml = `
             <div class="video-msg-card ${thumbSrc ? 'has-media' : ''}">
               ${thumbSrc ? `
@@ -2440,11 +2456,12 @@
             </div>
             ${msg.text && msg.text !== '🎥 Video' ? `<div class="media-caption-text">${escapeHtml(msg.text)}</div>` : ''}
           `;
+          }
         } else if (isDoc) {
           const docName = msg.file_name || msg.text || 'Document';
           const sizeStr = msg.file_size ? formatFileSize(msg.file_size) : 'PDF / Attachment';
           contentHtml = `
-            <div class="doc-msg-card">
+            <div class="doc-msg-card" ${msg.media_url ? `style="cursor: pointer;" onclick="window.open('${msg.media_url}', '_blank')"` : ''} title="${msg.media_url ? 'Open attachment' : ''}">
               <div class="doc-icon-wrap">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
               </div>
@@ -2455,7 +2472,9 @@
             </div>
           `;
         } else if (isSticker) {
-          contentHtml = `<div style="font-size: 28px; padding: 4px;">💟</div>`;
+          contentHtml = msg.media_url
+            ? `<img src="${msg.media_url}" style="max-width: 140px; max-height: 140px; border-radius: 12px;" alt="Sticker" />`
+            : `<div style="font-size: 28px; padding: 4px;">💟</div>`;
         } else {
           contentHtml = `
             ${!msg.isMe && msg.sender ? `<div class="msg-sender-name">${escapeHtml(msg.sender)}</div>` : ''}
@@ -2734,29 +2753,37 @@
       micBtn.classList.remove('recording');
       sendTypingState('paused');
 
-      const audioUrl = await audioEngine.stopMicrophoneRecording();
+      const result = await audioEngine.stopMicrophoneRecording();
       audioEngine.playTone(880, 'sine', 0.12);
 
-      const chat = chatsStore.find(c => c.id === currentChatId);
-      if (!chat) return;
+      if (!result || !result.blob) return;
+      if (!currentChatId || !canSendToBackend(currentChatId)) {
+        showToast('Pick a real chat to send the voice note');
+        return;
+      }
 
       const durationStr = `0:${recordSeconds < 10 ? '0' : ''}${recordSeconds || 5}`;
-      const newVoiceMsg = {
-        id: 'voice-' + Date.now(),
-        sender: userProfile.name,
-        isVoice: true,
-        voiceUrl: audioUrl,
-        voiceDuration: durationStr,
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        isMe: true
-      };
-      chat.messages.push(newVoiceMsg);
-      chat.lastSnippet = `🎙 Voice note (${durationStr})`;
-      chat.time = newVoiceMsg.time;
 
-      savePersistedData();
-      renderMessages(chat.messages);
-      renderChatsList();
+      // Send the real voice note through the WhatsApp engine
+      const b64 = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result).split(',')[1] || '');
+        r.onerror = reject;
+        r.readAsDataURL(result.blob);
+      });
+      if (window.ipcRenderer) {
+        window.ipcRenderer.send(
+          'send-media',
+          currentChatId,
+          b64,
+          result.blob.type || 'audio/mp4',
+          'voice-note',
+          '',
+          'voice',
+          recordSeconds || 5
+        );
+        showToast('Sending voice note…');
+      }
     }
 
     // Playback of voice note
@@ -2852,43 +2879,27 @@
 
     filePicker.onchange = (e) => {
       const file = e.target.files[0];
-      if (!file) return;
-
-      const chat = chatsStore.find(c => c.id === currentChatId);
-      if (!chat) return;
+      filePicker.value = '';
+      if (!file || !currentChatId) return;
+      if (file.size > 15 * 1024 * 1024) {
+        showToast('Attachments up to 15 MB for now');
+        return;
+      }
 
       const reader = new FileReader();
-      reader.onload = (event) => {
-        const timeNow = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        if (currentAttachmentType === 'photo') {
-          chat.messages.push({
-            id: 'photo-' + Date.now(),
-            sender: userProfile.name,
-            hasPhoto: true,
-            photoUrl: event.target.result,
-            time: timeNow,
-            isMe: true
-          });
-          chat.lastSnippet = '📷 Photo';
-        } else {
-          chat.messages.push({
-            id: 'doc-' + Date.now(),
-            sender: userProfile.name,
-            hasDoc: true,
-            docName: file.name,
-            docSize: (file.size / 1024).toFixed(1) + ' KB',
-            time: timeNow,
-            isMe: true
-          });
-          chat.lastSnippet = `📄 ${file.name}`;
+      reader.onload = () => {
+        const b64 = String(reader.result).split(',')[1] || '';
+        const mime = file.type || 'application/octet-stream';
+        const kind = mime.startsWith('image/') ? 'image'
+          : mime.startsWith('video/') ? 'video'
+          : mime.startsWith('audio/') ? 'audio'
+          : 'document';
+        if (window.ipcRenderer) {
+          window.ipcRenderer.send('send-media', currentChatId, b64, mime, file.name, '', kind, 0);
+          showToast('Sending ' + file.name + '…');
         }
-        chat.time = timeNow;
-        savePersistedData();
-        renderMessages(chat.messages);
-        renderChatsList();
       };
       reader.readAsDataURL(file);
-      filePicker.value = '';
     };
 
     // ========================================================
@@ -3035,7 +3046,8 @@
     const attachPopover = document.getElementById('attachment-popover');
     attachBtn.onclick = (e) => {
       e.stopPropagation();
-      showToast('Photo & document sharing ships in the media update');
+      attachPopover.classList.toggle('active');
+      emojiPopover.classList.remove('active');
     };
 
     const emojiBtn = document.getElementById('btn-emoji');
@@ -3281,6 +3293,7 @@
                   thumbnail_data: m.thumbnail_data,
                   file_name: m.file_name,
                   file_size: m.file_size,
+                  media_url: m.media_url || null,
                   reactions: []
                 }));
                 if (currentChatId === chat_jid) {
@@ -3339,6 +3352,7 @@
               thumbnail_data: msg.thumbnail_data,
               file_name: msg.file_name,
               file_size: msg.file_size,
+              media_url: msg.media_url || null,
               reactions: []
             });
 
@@ -3392,6 +3406,21 @@
               if (qrModal && qrModal.classList.contains('active')) {
                 const statusEl = document.getElementById('qr-pair-status');
                 if (statusEl) statusEl.textContent = String(event.payload);
+              }
+            }
+            break;
+
+          case 'MediaReady':
+            if (event.payload && event.payload.msg_id) {
+              const mrChat = chatsStore.find(x => x.id === event.payload.chat_jid);
+              if (mrChat) {
+                const mrMsg = mrChat.messages.find(x => x.id === event.payload.msg_id);
+                if (mrMsg) {
+                  mrMsg.media_url = event.payload.media_url;
+                  if (event.payload.chat_jid === currentChatId) {
+                    renderMessages(mrChat.messages);
+                  }
+                }
               }
             }
             break;

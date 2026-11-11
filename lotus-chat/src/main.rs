@@ -111,7 +111,7 @@ fn main() {
     let proxy = event_loop.create_proxy();
 
     // Start WhatsApp Background Protocol Engine
-    let wa_manager = Arc::new(WaManager::start(proxy.clone()));
+    let wa_manager = Arc::new(WaManager::start(proxy.clone(), server.media_dir().clone()));
 
     // 1. Build Main Spatial VisionOS Window
     let (win_w, win_h) = settings.window_size;
@@ -416,6 +416,27 @@ fn main() {
                                 if let Some(phone) = msg.args.get(0).and_then(|v| v.as_str()) {
                                     let _ = wa_manager.cmd_tx.try_send(WaCommand::RequestPairCode {
                                         phone: phone.to_string(),
+                                    });
+                                }
+                            }
+                            "send-media" => {
+                                if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let arg = |i: usize| {
+                                        msg.args
+                                            .get(i)
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("")
+                                            .to_string()
+                                    };
+                                    let duration = msg.args.get(6).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::SendMedia {
+                                        chat_jid: chat_jid.to_string(),
+                                        data_b64: arg(1),
+                                        mime: arg(2),
+                                        file_name: arg(3),
+                                        caption: arg(4),
+                                        kind: arg(5),
+                                        duration,
                                     });
                                 }
                             }
