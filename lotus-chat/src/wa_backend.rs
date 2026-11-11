@@ -70,6 +70,8 @@ pub struct SavedChatState {
     pub lid_pn_map: HashMap<String, String>,
     #[serde(default)]
     pub self_jids: Vec<String>,
+    #[serde(default)]
+    pub media_params: HashMap<String, StoredMediaParams>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -149,6 +151,8 @@ pub struct WaEngineState {
     pub on_demand_requested: HashSet<String>,
     /// Raw media-bearing message protos keyed by message id, for downloads.
     pub media_blobs: HashMap<String, Arc<wa::Message>>,
+    /// Persisted download parameters per message id (survives restarts).
+    pub media_params: HashMap<String, StoredMediaParams>,
 }
 
 pub struct WaManager {
@@ -175,9 +179,94 @@ fn is_self_chat(jid: &str, self_jids: &HashSet<String>) -> bool {
     !raw.is_empty() && self_jids.contains(raw)
 }
 
-/// Build CDN download parameters from any media-bearing message.
-/// Returns (params, file extension, mimetype).
-fn extract_download_params(base: &wa::Message) -> Option<(DownloadParams, String, String)> {
+/// Raw CDN fields for one media-bearing message.
+#[derive(Debug, Clone)]
+pub struct RawMedia {
+    pub direct_path: String,
+    pub media_key: Vec<u8>,
+    pub file_sha256: Vec<u8>,
+    pub file_enc_sha256: Vec<u8>,
+    pub file_length: u64,
+    pub media_type: MediaType,
+    pub ext: String,
+    pub mime: String,
+}
+
+impl RawMedia {
+    pub fn to_download_params(&self) -> Result<DownloadParams, String> {
+        DownloadParams::encrypted(
+            &self.direct_path,
+            &self.media_key,
+            &self.file_sha256,
+            &self.file_enc_sha256,
+            self.file_length,
+            self.media_type,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// Persistable copy of a message's media download parameters.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredMediaParams {
+    pub direct_path: String,
+    pub media_key_b64: String,
+    pub file_sha256_b64: String,
+    pub file_enc_sha256_b64: String,
+    pub file_length: u64,
+    pub media_type: String,
+    pub ext: String,
+}
+
+impl StoredMediaParams {
+    pub fn stored_of(raw: &RawMedia) -> Self {
+        use base64::Engine;
+        Self {
+            direct_path: raw.direct_path.clone(),
+            media_key_b64: base64::engine::general_purpose::STANDARD.encode(&raw.media_key),
+            file_sha256_b64: base64::engine::general_purpose::STANDARD.encode(&raw.file_sha256),
+            file_enc_sha256_b64: base64::engine::general_purpose::STANDARD.encode(&raw.file_enc_sha256),
+            file_length: raw.file_length,
+            media_type: media_type_name_of(&raw.media_type).to_string(),
+            ext: raw.ext.clone(),
+        }
+    }
+
+    pub fn to_download_params(&self) -> Result<DownloadParams, String> {
+        use base64::Engine;
+        let key = base64::engine::general_purpose::STANDARD
+            .decode(&self.media_key_b64)
+            .map_err(|e| e.to_string())?;
+        let sha = base64::engine::general_purpose::STANDARD
+            .decode(&self.file_sha256_b64)
+            .map_err(|e| e.to_string())?;
+        let enc = base64::engine::general_purpose::STANDARD
+            .decode(&self.file_enc_sha256_b64)
+            .map_err(|e| e.to_string())?;
+        let mt = match self.media_type.as_str() {
+            "video" => MediaType::Video,
+            "audio" => MediaType::Audio,
+            "sticker" => MediaType::Sticker,
+            "image" => MediaType::Image,
+            _ => MediaType::Document,
+        };
+        DownloadParams::encrypted(&self.direct_path, &key, &sha, &enc, self.file_length, mt)
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn media_type_name_of(mt: &MediaType) -> &'static str {
+    match mt {
+        MediaType::Image => "image",
+        MediaType::Video => "video",
+        MediaType::Audio => "audio",
+        MediaType::Sticker => "sticker",
+        _ => "document",
+    }
+}
+
+/// Extract raw CDN fields from any media-bearing message.
+fn extract_media_raw(base: &wa::Message) -> Option<RawMedia> {
     let ext_for = |mime: &str, fallback: &str| -> String {
         let tail = mime.split(';').next().unwrap_or("").rsplit('/').next().unwrap_or("");
         let cleaned: String = tail.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
@@ -190,51 +279,42 @@ fn extract_download_params(base: &wa::Message) -> Option<(DownloadParams, String
 
     if let Some(img) = base.image_message.as_option() {
         let mime = img.mimetype.as_deref().unwrap_or("image/jpeg").to_string();
-        return Some((
-            DownloadParams::encrypted(
-                img.direct_path.as_deref()?,
-                img.media_key.as_ref()?,
-                img.file_sha256.as_ref()?,
-                img.file_enc_sha256.as_ref()?,
-                img.file_length.unwrap_or(0),
-                MediaType::Image,
-            )
-            .ok()?,
-            ext_for(&mime, "jpg"),
+        return Some(RawMedia {
+            direct_path: img.direct_path.as_deref()?.to_string(),
+            media_key: img.media_key.as_ref()?.clone(),
+            file_sha256: img.file_sha256.as_ref()?.clone(),
+            file_enc_sha256: img.file_enc_sha256.as_ref()?.clone(),
+            file_length: img.file_length.unwrap_or(0),
+            media_type: MediaType::Image,
+            ext: ext_for(&mime, "jpg"),
             mime,
-        ));
+        });
     }
     if let Some(vid) = base.video_message.as_option() {
         let mime = vid.mimetype.as_deref().unwrap_or("video/mp4").to_string();
-        return Some((
-            DownloadParams::encrypted(
-                vid.direct_path.as_deref()?,
-                vid.media_key.as_ref()?,
-                vid.file_sha256.as_ref()?,
-                vid.file_enc_sha256.as_ref()?,
-                vid.file_length.unwrap_or(0),
-                MediaType::Video,
-            )
-            .ok()?,
-            ext_for(&mime, "mp4"),
+        return Some(RawMedia {
+            direct_path: vid.direct_path.as_deref()?.to_string(),
+            media_key: vid.media_key.as_ref()?.clone(),
+            file_sha256: vid.file_sha256.as_ref()?.clone(),
+            file_enc_sha256: vid.file_enc_sha256.as_ref()?.clone(),
+            file_length: vid.file_length.unwrap_or(0),
+            media_type: MediaType::Video,
+            ext: ext_for(&mime, "mp4"),
             mime,
-        ));
+        });
     }
     if let Some(aud) = base.audio_message.as_option() {
         let mime = aud.mimetype.as_deref().unwrap_or("audio/ogg; codecs=opus").to_string();
-        return Some((
-            DownloadParams::encrypted(
-                aud.direct_path.as_deref()?,
-                aud.media_key.as_ref()?,
-                aud.file_sha256.as_ref()?,
-                aud.file_enc_sha256.as_ref()?,
-                aud.file_length.unwrap_or(0),
-                MediaType::Audio,
-            )
-            .ok()?,
-            ext_for(&mime, "ogg"),
+        return Some(RawMedia {
+            direct_path: aud.direct_path.as_deref()?.to_string(),
+            media_key: aud.media_key.as_ref()?.clone(),
+            file_sha256: aud.file_sha256.as_ref()?.clone(),
+            file_enc_sha256: aud.file_enc_sha256.as_ref()?.clone(),
+            file_length: aud.file_length.unwrap_or(0),
+            media_type: MediaType::Audio,
+            ext: ext_for(&mime, "ogg"),
             mime,
-        ));
+        });
     }
     if let Some(doc) = base.document_message.as_option() {
         let mime = doc.mimetype.as_deref().unwrap_or("application/octet-stream").to_string();
@@ -247,34 +327,28 @@ fn extract_download_params(base: &wa::Message) -> Option<(DownloadParams, String
                 if cleaned.is_empty() { ext_for(&mime, "bin") } else { cleaned }
             })
             .unwrap_or_else(|| ext_for(&mime, "bin"));
-        return Some((
-            DownloadParams::encrypted(
-                doc.direct_path.as_deref()?,
-                doc.media_key.as_ref()?,
-                doc.file_sha256.as_ref()?,
-                doc.file_enc_sha256.as_ref()?,
-                doc.file_length.unwrap_or(0),
-                MediaType::Document,
-            )
-            .ok()?,
+        return Some(RawMedia {
+            direct_path: doc.direct_path.as_deref()?.to_string(),
+            media_key: doc.media_key.as_ref()?.clone(),
+            file_sha256: doc.file_sha256.as_ref()?.clone(),
+            file_enc_sha256: doc.file_enc_sha256.as_ref()?.clone(),
+            file_length: doc.file_length.unwrap_or(0),
+            media_type: MediaType::Document,
             ext,
             mime,
-        ));
+        });
     }
     if let Some(st) = base.sticker_message.as_option() {
-        return Some((
-            DownloadParams::encrypted(
-                st.direct_path.as_deref()?,
-                st.media_key.as_ref()?,
-                st.file_sha256.as_ref()?,
-                st.file_enc_sha256.as_ref()?,
-                st.file_length.unwrap_or(0),
-                MediaType::Sticker,
-            )
-            .ok()?,
-            "webp".to_string(),
-            "image/webp".to_string(),
-        ));
+        return Some(RawMedia {
+            direct_path: st.direct_path.as_deref()?.to_string(),
+            media_key: st.media_key.as_ref()?.clone(),
+            file_sha256: st.file_sha256.as_ref()?.clone(),
+            file_enc_sha256: st.file_enc_sha256.as_ref()?.clone(),
+            file_length: st.file_length.unwrap_or(0),
+            media_type: MediaType::Sticker,
+            ext: "webp".to_string(),
+            mime: "image/webp".to_string(),
+        });
     }
     None
 }
@@ -285,19 +359,27 @@ fn sanitize_filename_part(s: &str) -> String {
         .collect()
 }
 
+fn ext_from_mime(mime: &str, fallback: &str) -> String {
+    let tail = mime.split(';').next().unwrap_or("").rsplit('/').next().unwrap_or("");
+    let cleaned: String = tail.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if cleaned.is_empty() {
+        fallback.to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
 /// Download, decrypt and cache one media message, then notify the UI.
 async fn download_and_store(
     client: &Arc<Client>,
     media_dir: &PathBuf,
     chat_jid: &str,
     msg_id: &str,
-    base: &wa::Message,
+    params: DownloadParams,
+    ext: String,
     state: &Arc<RwLock<WaEngineState>>,
     proxy: &tao::event_loop::EventLoopProxy<crate::UserAppEvent>,
 ) {
-    let Some((params, ext, _mime)) = extract_download_params(base) else {
-        return;
-    };
     let filename = format!("{}.{}", sanitize_filename_part(msg_id), ext);
     let path = media_dir.join(&filename);
     if !path.exists() {
@@ -565,6 +647,7 @@ fn save_disk_cache(state: &WaEngineState) {
         pushnames: state.pushnames.clone(),
         lid_pn_map: state.lid_pn_map.clone(),
         self_jids: state.self_jids.iter().cloned().collect(),
+        media_params: state.media_params.clone(),
     };
     if let Ok(json) = serde_json::to_string_pretty(&to_save) {
         let _ = std::fs::write(cache_path, json);
@@ -870,6 +953,11 @@ impl WaManager {
             }
             let has_messages = cached.messages.get(&c.jid).map(|m| !m.is_empty()).unwrap_or(false);
             if c.last_message.is_some() || c.unread_count > 0 || c.is_pinned || c.is_group || c.is_channel || c.timestamp > 0 || has_messages {
+                // Cached unread is untrustworthy (historically inflated by
+                // offline backfill) — start clean; sync payloads re-send the
+                // phone's real counts.
+                let mut c = c;
+                c.unread_count = 0;
                 chats_map.insert(c.jid.clone(), c);
             }
         }
@@ -886,6 +974,7 @@ impl WaManager {
             self_jids: self_set,
             on_demand_requested: HashSet::new(),
             media_blobs: HashMap::new(),
+            media_params: cached.media_params,
         }));
 
         let state_clone = state.clone();
@@ -1077,7 +1166,7 @@ impl WaManager {
 
                                         // Queue downloads for recent media in this chat that
                                         // hasn't been fetched yet.
-                                        let media_targets: Vec<(String, Arc<wa::Message>)> = {
+                                        let media_targets: Vec<(String, DownloadParams, String)> = {
                                             let s = state_clone.read().await;
                                             s.messages
                                                 .get(&chat_jid)
@@ -1086,14 +1175,26 @@ impl WaManager {
                                                         .rev()
                                                         .filter(|m| m.media_url.is_none() && m.media_type.is_some())
                                                         .filter_map(|m| {
-                                                            s.media_blobs.get(&m.id).map(|b| (m.id.clone(), b.clone()))
+                                                            if let Some(b) = s.media_blobs.get(&m.id) {
+                                                                extract_media_raw(b).and_then(|raw| {
+                                                                    raw.to_download_params()
+                                                                        .ok()
+                                                                        .map(|p| (m.id.clone(), p, raw.ext.clone()))
+                                                                })
+                                                            } else if let Some(sp) = s.media_params.get(&m.id) {
+                                                                sp.to_download_params()
+                                                                    .ok()
+                                                                    .map(|p| (m.id.clone(), p, sp.ext.clone()))
+                                                            } else {
+                                                                None
+                                                            }
                                                         })
                                                         .take(10)
                                                         .collect()
                                                 })
                                                 .unwrap_or_default()
                                         };
-                                        for (mid, mbase) in media_targets {
+                                        for (mid, params, ext) in media_targets {
                                             let dl_client = client.clone();
                                             let dl_state = state_clone.clone();
                                             let dl_proxy = app_event_proxy.clone();
@@ -1105,7 +1206,8 @@ impl WaManager {
                                                     &dl_dir,
                                                     &dl_chat,
                                                     &mid,
-                                                    &mbase,
+                                                    params,
+                                                    ext,
                                                     &dl_state,
                                                     &dl_proxy,
                                                 )
@@ -1252,6 +1354,21 @@ impl WaManager {
                                                 };
                                                 match client.upload(bytes, media_type, UploadOptions::default()).await {
                                                     Ok(upload) => {
+                                                        let up_direct = upload.direct_path.clone();
+                                                        let up_key = upload.media_key;
+                                                        let up_sha = upload.file_sha256;
+                                                        let up_enc = upload.file_enc_sha256;
+                                                        let up_len = upload.file_length;
+                                                        let up_mt = media_type_name_of(&media_type).to_string();
+                                                        let up_ext = ext_from_mime(
+                                                            &mime,
+                                                            match kind.as_str() {
+                                                                "image" => "jpg",
+                                                                "video" => "mp4",
+                                                                "voice" | "audio" => "m4a",
+                                                                _ => "bin",
+                                                            },
+                                                        );
                                                         let thumb = if kind == "image" {
                                                             let raw = base64::engine::general_purpose::STANDARD
                                                                 .decode(&data_b64)
@@ -1292,7 +1409,19 @@ impl WaManager {
 
                                                                 {
                                                                     let mut s = state_clone.write().await;
-                                                                    s.media_blobs.insert(msg_id.clone(), Arc::new(msg));
+                                                                    s.media_blobs.insert(msg_id.clone(), Arc::new(msg.clone()));
+                                                                    s.media_params.insert(
+                                                                        msg_id.clone(),
+                                                                        StoredMediaParams {
+                                                                            direct_path: up_direct,
+                                                                            media_key_b64: base64::engine::general_purpose::STANDARD.encode(up_key),
+                                                                            file_sha256_b64: base64::engine::general_purpose::STANDARD.encode(up_sha),
+                                                                            file_enc_sha256_b64: base64::engine::general_purpose::STANDARD.encode(up_enc),
+                                                                            file_length: up_len,
+                                                                            media_type: up_mt,
+                                                                            ext: up_ext,
+                                                                        },
+                                                                    );
                                                                     s.messages.entry(chat_jid.clone()).or_default().push(item.clone());
                                                                     if let Some(c) = s.chats.get_mut(&chat_jid) {
                                                                         c.last_message = Some(item.text.clone());
@@ -1742,6 +1871,10 @@ impl WaManager {
                                                         if media_type.is_some() {
                                                             s.media_blobs
                                                                 .insert(msg_id.clone(), Arc::new(base.clone()));
+                                                            if let Some(raw) = extract_media_raw(&base) {
+                                                                s.media_params
+                                                                    .insert(msg_id.clone(), StoredMediaParams::stored_of(&raw));
+                                                            }
                                                         }
 
                                                         if text.trim().is_empty() && media_type.is_none() && thumbnail_data.is_none() {
@@ -1988,6 +2121,31 @@ impl WaManager {
                                             s.messages.entry(chat_jid.clone()).or_default().push(msg_item.clone());
                                             if has_media {
                                                 s.media_blobs.insert(id.clone(), Arc::new(base.clone()));
+                                                if let Some(raw) = extract_media_raw(&base) {
+                                                    s.media_params.insert(id.clone(), StoredMediaParams::stored_of(&raw));
+                                                    if let Ok(p) = raw.to_download_params() {
+                                                        let dl_client = client.clone();
+                                                        let dl_state = state_clone.clone();
+                                                        let dl_proxy = app_event_proxy.clone();
+                                                        let dl_dir = media_dir.clone();
+                                                        let dl_chat = chat_jid.clone();
+                                                        let dl_id = id.clone();
+                                                        let dl_ext = raw.ext.clone();
+                                                        tokio::spawn(async move {
+                                                            download_and_store(
+                                                                &dl_client,
+                                                                &dl_dir,
+                                                                &dl_chat,
+                                                                &dl_id,
+                                                                p,
+                                                                dl_ext,
+                                                                &dl_state,
+                                                                &dl_proxy,
+                                                            )
+                                                            .await;
+                                                        });
+                                                    }
+                                                }
                                             }
 
                                             let is_group = chat_jid.ends_with("@g.us");
@@ -2023,29 +2181,6 @@ impl WaManager {
 
                                             save_disk_cache(&s);
                                             let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::NewMessage(msg_item)));
-
-                                            // Auto-download media that just arrived live
-                                            if has_media {
-                                                let dl_client = client.clone();
-                                                let dl_state = state_clone.clone();
-                                                let dl_proxy = app_event_proxy.clone();
-                                                let dl_dir = media_dir.clone();
-                                                let dl_chat = chat_jid.clone();
-                                                let dl_id = id.clone();
-                                                let dl_base = base.clone();
-                                                tokio::spawn(async move {
-                                                    download_and_store(
-                                                        &dl_client,
-                                                        &dl_dir,
-                                                        &dl_chat,
-                                                        &dl_id,
-                                                        &dl_base,
-                                                        &dl_state,
-                                                        &dl_proxy,
-                                                    )
-                                                    .await;
-                                                });
-                                            }
                                         }
                                     }
 
