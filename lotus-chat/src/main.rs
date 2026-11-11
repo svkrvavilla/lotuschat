@@ -347,13 +347,22 @@ fn main() {
                     // window is hidden (dock/tray usage).
                     if let WaBackendEvent::NewMessage(item) = &wa_ev {
                         if !item.from_me && !is_main_visible {
-                            let body: String = item.text.chars().take(140).collect();
-                            let _ = mac_notification_sys::send_notification(
-                                if item.sender_name.is_empty() { "WhatsApp" } else { &item.sender_name },
-                                None,
-                                &body,
-                                None,
-                            );
+                            let chat_muted = wa_manager
+                                .state
+                                .try_read()
+                                .map(|s| {
+                                    s.chats.get(&item.chat_jid).map(|c| c.muted).unwrap_or(false)
+                                })
+                                .unwrap_or(false);
+                            if !chat_muted {
+                                let body: String = item.text.chars().take(140).collect();
+                                let _ = mac_notification_sys::send_notification(
+                                    if item.sender_name.is_empty() { "WhatsApp" } else { &item.sender_name },
+                                    None,
+                                    &body,
+                                    None,
+                                );
+                            }
                         }
                     }
 
@@ -474,6 +483,121 @@ fn main() {
                                         new_text,
                                     });
                                 }
+                            }
+                            "send-reply" => {
+                                if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let arg = |i: usize| {
+                                        msg.args
+                                            .get(i)
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("")
+                                            .to_string()
+                                    };
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::SendReply {
+                                        chat_jid: chat_jid.to_string(),
+                                        text: arg(1),
+                                        reply_to_msg_id: arg(2),
+                                        reply_from_me: msg.args.get(3).and_then(|v| v.as_bool()).unwrap_or(false),
+                                        reply_sender_jid: arg(4),
+                                    });
+                                }
+                            }
+                            "mute-chat" => {
+                                if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::MuteChat {
+                                        chat_jid: chat_jid.to_string(),
+                                        muted: msg.args.get(1).and_then(|v| v.as_bool()).unwrap_or(true),
+                                    });
+                                }
+                            }
+                            "archive-chat" => {
+                                if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::ArchiveChat {
+                                        chat_jid: chat_jid.to_string(),
+                                        archived: msg.args.get(1).and_then(|v| v.as_bool()).unwrap_or(true),
+                                    });
+                                }
+                            }
+                            "mark-unread" => {
+                                if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::MarkUnread {
+                                        chat_jid: chat_jid.to_string(),
+                                    });
+                                }
+                            }
+                            "delete-chat-server" => {
+                                if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::DeleteChatServer {
+                                        chat_jid: chat_jid.to_string(),
+                                    });
+                                }
+                            }
+                            "star-message" => {
+                                if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let arg = |i: usize| {
+                                        msg.args
+                                            .get(i)
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("")
+                                            .to_string()
+                                    };
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::StarMessage {
+                                        chat_jid: chat_jid.to_string(),
+                                        msg_id: arg(1),
+                                        from_me: msg.args.get(2).and_then(|v| v.as_bool()).unwrap_or(false),
+                                        sender_jid: arg(3),
+                                        starred: msg.args.get(4).and_then(|v| v.as_bool()).unwrap_or(true),
+                                    });
+                                }
+                            }
+                            "forward-message" => {
+                                if let (Some(to), Some(from)) = (
+                                    msg.args.get(0).and_then(|v| v.as_str()),
+                                    msg.args.get(1).and_then(|v| v.as_str()),
+                                ) {
+                                    let msg_id = msg.args.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::ForwardMessage {
+                                        to_chat: to.to_string(),
+                                        from_chat: from.to_string(),
+                                        msg_id,
+                                    });
+                                }
+                            }
+                            "fetch-history-page" => {
+                                if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let oldest_id = msg.args.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let oldest_from_me = msg.args.get(2).and_then(|v| v.as_bool()).unwrap_or(false);
+                                    let oldest_ts = msg.args.get(3).and_then(|v| v.as_i64()).unwrap_or(0);
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::FetchHistoryPage {
+                                        chat_jid: chat_jid.to_string(),
+                                        oldest_id,
+                                        oldest_from_me,
+                                        oldest_ts,
+                                    });
+                                }
+                            }
+                            "create-poll" => {
+                                if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let name = msg.args.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let options_csv = msg.args.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::CreatePoll {
+                                        chat_jid: chat_jid.to_string(),
+                                        name,
+                                        options_csv,
+                                    });
+                                }
+                            }
+                            "create-group" => {
+                                let name = msg.args.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                let participants_csv = msg.args.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                let _ = wa_manager.cmd_tx.try_send(WaCommand::CreateGroup {
+                                    name,
+                                    participants_csv,
+                                });
+                            }
+                            "set-about" => {
+                                let text = msg.args.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                let _ = wa_manager.cmd_tx.try_send(WaCommand::SetAbout { text });
                             }
                             "send-media" => {
                                 if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {

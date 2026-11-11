@@ -6,12 +6,15 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::download::{DownloadLimits, DownloadParams, MediaType};
-use whatsapp_rust::features::{ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
+use whatsapp_rust::features::{
+    GroupCreateOptions, GroupParticipantOptions, MediaReuploadRequest, ProfilePictureRequest,
+    ProfilePictureTarget, ProfilePictureType, TextStatusExpiry,
+};
 use whatsapp_rust::media::{self, AudioOptions, DocumentOptions, ImageOptions, VideoOptions};
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::store::SqliteStore;
 use whatsapp_rust::upload::UploadOptions;
-use whatsapp_rust::{EditRequest, MessageId, MessageRef, RevokeType};
+use whatsapp_rust::{buffa, EditRequest, MessageId, MessageRef, RevokeType};
 use whatsapp_rust::types::events as wa_events;
 use whatsapp_rust::wacore::proto_helpers::MessageExt;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
@@ -31,6 +34,10 @@ pub struct ChatContact {
     pub is_online: bool,
     pub is_group: bool,
     pub is_channel: bool,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub muted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +59,8 @@ pub struct ChatMessageItem {
     pub media_url: Option<String>,
     #[serde(default)]
     pub reactions: Vec<ReactionEntry>,
+    #[serde(default)]
+    pub starred: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -84,6 +93,7 @@ pub enum WaBackendEvent {
     MessageReaction { chat_jid: String, msg_id: String, emoji: String, sender: String, from_me: bool },
     MessageRevoked { chat_jid: String, msg_id: String },
     MessageEdited { chat_jid: String, msg_id: String, text: String },
+    MessageStarred { chat_jid: String, msg_id: String, starred: bool },
     Connected { phone: Option<String>, push_name: Option<String> },
     Disconnected { reason: String },
     ChatList(Vec<ChatContact>),
@@ -121,6 +131,17 @@ pub enum WaCommand {
         sender_jid: String,
         emoji: String,
     },
+    SendReply { chat_jid: String, text: String, reply_to_msg_id: String, reply_from_me: bool, reply_sender_jid: String },
+    MuteChat { chat_jid: String, muted: bool },
+    ArchiveChat { chat_jid: String, archived: bool },
+    MarkUnread { chat_jid: String },
+    DeleteChatServer { chat_jid: String },
+    StarMessage { chat_jid: String, msg_id: String, from_me: bool, sender_jid: String, starred: bool },
+    ForwardMessage { to_chat: String, from_chat: String, msg_id: String },
+    FetchHistoryPage { chat_jid: String, oldest_id: String, oldest_from_me: bool, oldest_ts: i64 },
+    CreatePoll { chat_jid: String, name: String, options_csv: String },
+    CreateGroup { name: String, participants_csv: String },
+    SetAbout { text: String },
     RevokeMessage { chat_jid: String, msg_id: String },
     EditMessage { chat_jid: String, msg_id: String, new_text: String },
     Relink,
@@ -253,6 +274,36 @@ impl StoredMediaParams {
         DownloadParams::encrypted(&self.direct_path, &key, &sha, &enc, self.file_length, mt)
             .map_err(|e| e.to_string())
     }
+
+    pub fn to_raw(&self) -> Result<RawMedia, String> {
+        use base64::Engine;
+        let key = base64::engine::general_purpose::STANDARD
+            .decode(&self.media_key_b64)
+            .map_err(|e| e.to_string())?;
+        let sha = base64::engine::general_purpose::STANDARD
+            .decode(&self.file_sha256_b64)
+            .map_err(|e| e.to_string())?;
+        let enc = base64::engine::general_purpose::STANDARD
+            .decode(&self.file_enc_sha256_b64)
+            .map_err(|e| e.to_string())?;
+        let mt = match self.media_type.as_str() {
+            "video" => MediaType::Video,
+            "audio" => MediaType::Audio,
+            "sticker" => MediaType::Sticker,
+            "image" => MediaType::Image,
+            _ => MediaType::Document,
+        };
+        Ok(RawMedia {
+            direct_path: self.direct_path.clone(),
+            media_key: key,
+            file_sha256: sha,
+            file_enc_sha256: enc,
+            file_length: self.file_length,
+            media_type: mt,
+            ext: self.ext.clone(),
+            mime: String::new(),
+        })
+    }
 }
 
 fn media_type_name_of(mt: &MediaType) -> &'static str {
@@ -370,6 +421,8 @@ fn ext_from_mime(mime: &str, fallback: &str) -> String {
 }
 
 /// Download, decrypt and cache one media message, then notify the UI.
+/// Returns Err when the CDN refuses (e.g. 404/410 expired) so callers can
+/// request a re-upload from the phone and retry.
 async fn download_and_store(
     client: &Arc<Client>,
     media_dir: &PathBuf,
@@ -379,20 +432,19 @@ async fn download_and_store(
     ext: String,
     state: &Arc<RwLock<WaEngineState>>,
     proxy: &tao::event_loop::EventLoopProxy<crate::UserAppEvent>,
-) {
+) -> Result<(), String> {
     let filename = format!("{}.{}", sanitize_filename_part(msg_id), ext);
     let path = media_dir.join(&filename);
     if !path.exists() {
         match client.download(&params, DownloadLimits::default()).await {
             Ok(bytes) => {
                 if let Err(e) = std::fs::write(&path, &bytes) {
-                    eprintln!("[Lotus WA] Failed to write media cache file: {:?}", e);
-                    return;
+                    return Err(format!("cache write failed: {}", e));
                 }
             }
             Err(e) => {
-                eprintln!("[Lotus WA] Media download failed for {}: {:?}", msg_id, e);
-                return;
+                let msg = format!("{:?}", e);
+                return Err(msg);
             }
         }
     }
@@ -412,6 +464,7 @@ async fn download_and_store(
         media_url: format!("media/{}", filename),
     };
     let _ = proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+    Ok(())
 }
 
 /// Generate a small JPEG thumbnail for outgoing images.
@@ -1102,6 +1155,7 @@ impl WaManager {
                                                         file_name: None,
                                                         file_size: None,
                                                         media_url: None,
+                                                        starred: false,
                                                         reactions: Vec::new(),
                                                     };
 
@@ -1166,7 +1220,7 @@ impl WaManager {
 
                                         // Queue downloads for recent media in this chat that
                                         // hasn't been fetched yet.
-                                        let media_targets: Vec<(String, DownloadParams, String)> = {
+                                        let media_targets: Vec<(String, RawMedia, String, bool)> = {
                                             let s = state_clone.read().await;
                                             s.messages
                                                 .get(&chat_jid)
@@ -1176,15 +1230,23 @@ impl WaManager {
                                                         .filter(|m| m.media_url.is_none() && m.media_type.is_some())
                                                         .filter_map(|m| {
                                                             if let Some(b) = s.media_blobs.get(&m.id) {
-                                                                extract_media_raw(b).and_then(|raw| {
-                                                                    raw.to_download_params()
-                                                                        .ok()
-                                                                        .map(|p| (m.id.clone(), p, raw.ext.clone()))
+                                                                extract_media_raw(b).map(|raw| {
+                                                                    (
+                                                                        m.id.clone(),
+                                                                        raw,
+                                                                        m.sender_jid.clone(),
+                                                                        m.from_me,
+                                                                    )
                                                                 })
                                                             } else if let Some(sp) = s.media_params.get(&m.id) {
-                                                                sp.to_download_params()
-                                                                    .ok()
-                                                                    .map(|p| (m.id.clone(), p, sp.ext.clone()))
+                                                                sp.to_raw().ok().map(|raw| {
+                                                                    (
+                                                                        m.id.clone(),
+                                                                        raw,
+                                                                        m.sender_jid.clone(),
+                                                                        m.from_me,
+                                                                    )
+                                                                })
                                                             } else {
                                                                 None
                                                             }
@@ -1194,24 +1256,72 @@ impl WaManager {
                                                 })
                                                 .unwrap_or_default()
                                         };
-                                        for (mid, params, ext) in media_targets {
+                                        for (mid, raw, dl_sender, dl_from_me) in media_targets {
                                             let dl_client = client.clone();
                                             let dl_state = state_clone.clone();
                                             let dl_proxy = app_event_proxy.clone();
                                             let dl_dir = media_dir.clone();
                                             let dl_chat = chat_jid.clone();
                                             tokio::spawn(async move {
-                                                download_and_store(
+                                                let params = match raw.to_download_params() {
+                                                    Ok(p) => p,
+                                                    Err(e) => {
+                                                        eprintln!("[Lotus WA] Bad media params for {}: {}", mid, e);
+                                                        return;
+                                                    }
+                                                };
+                                                if let Err(e) = download_and_store(
                                                     &dl_client,
                                                     &dl_dir,
                                                     &dl_chat,
                                                     &mid,
                                                     params,
-                                                    ext,
+                                                    raw.ext.clone(),
                                                     &dl_state,
                                                     &dl_proxy,
                                                 )
-                                                .await;
+                                                .await
+                                                {
+                                                    if e.contains("404") || e.contains("410") {
+                                                        // CDN lost the media — ask the phone to
+                                                        // re-upload, then try once more.
+                                                        if raw.media_key.len() == 32 {
+                                                            if let (Ok(chat), Ok(mid)) = (
+                                                                dl_chat.parse::<Jid>(),
+                                                                MessageId::new(&mid),
+                                                            ) {
+                                                                let sender = if dl_from_me {
+                                                                    None
+                                                                } else {
+                                                                    dl_sender.parse::<Jid>().ok()
+                                                                };
+                                                                let mid_str = mid.as_str().to_string();
+                                                                if let Ok(target) = MessageRef::new(&chat, mid, sender.as_ref(), dl_from_me) {
+                                                                    let mut key = [0u8; 32];
+                                                                    key.copy_from_slice(&raw.media_key);
+                                                                    let req = MediaReuploadRequest { target, media_key: &key };
+                                                                    if dl_client.media_reupload().request(&req).await.is_ok() {
+                                                                        if let Ok(p2) = raw.to_download_params() {
+                                                                            let _ = download_and_store(
+                                                                                &dl_client,
+                                                                                &dl_dir,
+                                                                                &dl_chat,
+                                                                                mid_str.as_str(),
+                                                                                p2,
+                                                                                raw.ext.clone(),
+                                                                                &dl_state,
+                                                                                &dl_proxy,
+                                                                            )
+                                                                            .await;
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        eprintln!("[Lotus WA] Media download failed for {}: {}", mid, e);
+                                                    }
+                                                }
                                             });
                                         }
 
@@ -1404,6 +1514,7 @@ impl WaManager {
                                                                     file_name: if kind == "document" { Some(file_name.clone()) } else { None },
                                                                     file_size: Some(size),
                                                                     media_url: None,
+                                                                    starred: false,
                                                                     reactions: Vec::new(),
                                                                 };
 
@@ -1534,6 +1645,396 @@ impl WaManager {
                                         }
                                     }
 
+                                    WaCommand::SendReply { chat_jid, text, reply_to_msg_id, reply_from_me, reply_sender_jid } => {
+                                        if let Ok(jid) = chat_jid.parse::<Jid>() {
+                                            let (orig, orig_sender) = {
+                                                let s = state_clone.read().await;
+                                                let orig = s
+                                                    .media_blobs
+                                                    .get(&reply_to_msg_id)
+                                                    .map(|b| (**b).clone())
+                                                    .or_else(|| {
+                                                        s.messages.get(&chat_jid).and_then(|ms| {
+                                                            ms.iter().find(|m| m.id == reply_to_msg_id).map(|m| {
+                                                                let mut q = wa::Message::default();
+                                                                q.conversation = Some(m.text.clone());
+                                                                q
+                                                            })
+                                                        })
+                                                    });
+                                                let sender = s
+                                                    .messages
+                                                    .get(&chat_jid)
+                                                    .and_then(|ms| ms.iter().find(|m| m.id == reply_to_msg_id))
+                                                    .map(|m| m.sender_jid.clone());
+                                                (orig, sender)
+                                            };
+                                            if let Some(quoted) = orig {
+                                                let mut ctx = wa::ContextInfo::default();
+                                                ctx.stanza_id = Some(reply_to_msg_id.clone());
+                                                ctx.participant = if reply_from_me {
+                                                    client.pn().map(|p| p.to_string())
+                                                } else {
+                                                    Some(reply_sender_jid.clone()).filter(|x| !x.is_empty()).or(orig_sender)
+                                                };
+                                                ctx.remote_jid = Some(chat_jid.clone());
+                                                ctx.quoted_message = buffa::MessageField::some(quoted);
+                                                let mut ext = wa::message::ExtendedTextMessage::default();
+                                                ext.text = Some(text.clone());
+                                                ext.context_info = buffa::MessageField::some(ctx);
+                                                let mut m = wa::Message::default();
+                                                m.extended_text_message = buffa::MessageField::some(ext);
+                                                match client.send_message(jid, m).await {
+                                                    Ok(send_res) => {
+                                                        let msg_id = send_res.message_id.to_string();
+                                                        let now = SystemTime::now()
+                                                            .duration_since(UNIX_EPOCH)
+                                                            .unwrap_or_default()
+                                                            .as_secs();
+                                                        let item = ChatMessageItem {
+                                                            id: msg_id.clone(),
+                                                            chat_jid: chat_jid.clone(),
+                                                            sender_jid: "me".to_string(),
+                                                            sender_name: "You".to_string(),
+                                                            text: text.clone(),
+                                                            timestamp: now,
+                                                            from_me: true,
+                                                            status: "sent".to_string(),
+                                                            media_type: None,
+                                                            media_duration: None,
+                                                            thumbnail_data: None,
+                                                            file_name: None,
+                                                            file_size: None,
+                                                            media_url: None,
+                                                            reactions: Vec::new(),
+                                                            starred: false,
+                                                        };
+                                                        {
+                                                            let mut s = state_clone.write().await;
+                                                            s.messages.entry(chat_jid.clone()).or_default().push(item.clone());
+                                                            if let Some(c) = s.chats.get_mut(&chat_jid) {
+                                                                c.last_message = Some(item.text.clone());
+                                                                c.timestamp = now;
+                                                            }
+                                                            save_disk_cache(&s);
+                                                        }
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::NewMessage(item)));
+                                                    }
+                                                    Err(e) => {
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Reply failed: {}", e))));
+                                                    }
+                                                }
+                                            } else {
+                                                let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error("Reply target not found".to_string())));
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::MuteChat { chat_jid, muted } => {
+                                        if let Ok(jid) = chat_jid.parse::<Jid>() {
+                                            let res = if muted {
+                                                client.chat_actions().mute_chat(&jid).await
+                                            } else {
+                                                client.chat_actions().unmute_chat(&jid).await
+                                            };
+                                            match res {
+                                                Ok(_) => {
+                                                    let mut s = state_clone.write().await;
+                                                    if let Some(c) = s.chats.get_mut(&chat_jid) {
+                                                        c.muted = muted;
+                                                    }
+                                                    save_disk_cache(&s);
+                                                }
+                                                Err(e) => {
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Mute failed: {}", e))));
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::ArchiveChat { chat_jid, archived } => {
+                                        if let Ok(jid) = chat_jid.parse::<Jid>() {
+                                            let res = if archived {
+                                                client.chat_actions().archive_chat(&jid, None).await
+                                            } else {
+                                                client.chat_actions().unarchive_chat(&jid, None).await
+                                            };
+                                            match res {
+                                                Ok(_) => {
+                                                    let mut s = state_clone.write().await;
+                                                    if let Some(c) = s.chats.get_mut(&chat_jid) {
+                                                        c.archived = archived;
+                                                    }
+                                                    save_disk_cache(&s);
+                                                    let mut list: Vec<ChatContact> = s.chats.values().cloned().collect();
+                                                    list.sort_by(|a, b| {
+                                                        if a.is_pinned != b.is_pinned {
+                                                            return b.is_pinned.cmp(&a.is_pinned);
+                                                        }
+                                                        b.timestamp.cmp(&a.timestamp)
+                                                    });
+                                                    drop(s);
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatList(list)));
+                                                }
+                                                Err(e) => {
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Archive failed: {}", e))));
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::MarkUnread { chat_jid } => {
+                                        if let Ok(jid) = chat_jid.parse::<Jid>() {
+                                            match client.chat_actions().mark_chat_as_read(&jid, false, None).await {
+                                                Ok(_) => {
+                                                    let mut s = state_clone.write().await;
+                                                    if let Some(c) = s.chats.get_mut(&chat_jid) {
+                                                        c.unread_count = c.unread_count.max(1);
+                                                    }
+                                                    save_disk_cache(&s);
+                                                    let mut list: Vec<ChatContact> = s.chats.values().cloned().collect();
+                                                    list.sort_by(|a, b| {
+                                                        if a.is_pinned != b.is_pinned {
+                                                            return b.is_pinned.cmp(&a.is_pinned);
+                                                        }
+                                                        b.timestamp.cmp(&a.timestamp)
+                                                    });
+                                                    drop(s);
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatList(list)));
+                                                }
+                                                Err(e) => {
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Mark unread failed: {}", e))));
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::DeleteChatServer { chat_jid } => {
+                                        if let Ok(jid) = chat_jid.parse::<Jid>() {
+                                            match client.chat_actions().delete_chat(&jid, false, None).await {
+                                                Ok(_) => {
+                                                    let mut s = state_clone.write().await;
+                                                    s.chats.remove(&chat_jid);
+                                                    s.messages.remove(&chat_jid);
+                                                    s.media_params.retain(|_, _| true);
+                                                    save_disk_cache(&s);
+                                                    let mut list: Vec<ChatContact> = s.chats.values().cloned().collect();
+                                                    list.sort_by(|a, b| {
+                                                        if a.is_pinned != b.is_pinned {
+                                                            return b.is_pinned.cmp(&a.is_pinned);
+                                                        }
+                                                        b.timestamp.cmp(&a.timestamp)
+                                                    });
+                                                    drop(s);
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatList(list)));
+                                                }
+                                                Err(e) => {
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Delete chat failed: {}", e))));
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::StarMessage { chat_jid, msg_id, from_me, sender_jid, starred } => {
+                                        if let Ok(chat) = chat_jid.parse::<Jid>() {
+                                            if let Ok(mid) = MessageId::new(&msg_id) {
+                                                let sender = if from_me { None } else { sender_jid.parse::<Jid>().ok() };
+                                                if let Ok(target) = MessageRef::new(&chat, mid, sender.as_ref(), from_me) {
+                                                    let res = if starred {
+                                                        client.chat_actions().star_message(&target).await
+                                                    } else {
+                                                        client.chat_actions().unstar_message(&target).await
+                                                    };
+                                                    match res {
+                                                        Ok(_) => {
+                                                            let mut s = state_clone.write().await;
+                                                            if let Some(ms) = s.messages.get_mut(&chat_jid) {
+                                                                for m in ms.iter_mut() {
+                                                                    if m.id == msg_id {
+                                                                        m.starred = starred;
+                                                                    }
+                                                                }
+                                                            }
+                                                            save_disk_cache(&s);
+                                                            drop(s);
+                                                            let ev = WaBackendEvent::MessageStarred { chat_jid, msg_id, starred };
+                                                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                                        }
+                                                        Err(e) => {
+                                                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Star failed: {}", e))));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::ForwardMessage { to_chat, from_chat, msg_id } => {
+                                        if let Ok(to) = to_chat.parse::<Jid>() {
+                                            let msg = {
+                                                let s = state_clone.read().await;
+                                                s.media_blobs.get(&msg_id).map(|b| (**b).clone()).or_else(|| {
+                                                    s.messages.get(&from_chat).and_then(|ms| {
+                                                        ms.iter().find(|m| m.id == msg_id).map(|m| {
+                                                            let mut q = wa::Message::default();
+                                                            q.conversation = Some(m.text.clone());
+                                                            q
+                                                        })
+                                                    })
+                                                })
+                                            };
+                                            if let Some(m) = msg {
+                                                match client.forward_message(to, &m).await {
+                                                    Ok(_) => {
+                                                        println!("[Lotus WA] Forwarded {} to {}", msg_id, to_chat);
+                                                    }
+                                                    Err(e) => {
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Forward failed: {}", e))));
+                                                    }
+                                                }
+                                            } else {
+                                                let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error("Forward target not found".to_string())));
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::FetchHistoryPage { chat_jid, oldest_id, oldest_from_me, oldest_ts } => {
+                                        if let Ok(jid) = chat_jid.parse::<Jid>() {
+                                            println!("[Lotus WA] Fetching history page for {} before {}", chat_jid, oldest_id);
+                                            if let Err(e) = client
+                                                .fetch_message_history(&jid, &oldest_id, oldest_from_me, oldest_ts, 50)
+                                                .await
+                                            {
+                                                eprintln!("[Lotus WA] History page fetch failed: {:?}", e);
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::CreatePoll { chat_jid, name, options_csv } => {
+                                        if let Ok(jid) = chat_jid.parse::<Jid>() {
+                                            let options: Vec<String> = options_csv
+                                                .split('|')
+                                                .map(|x| x.trim().to_string())
+                                                .filter(|x| !x.is_empty())
+                                                .collect();
+                                            if options.len() < 2 {
+                                                let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error("A poll needs at least two options.".to_string())));
+                                            } else {
+                                                match client.polls().create(jid, &name, &options, 1).await {
+                                                    Ok(_) => {
+                                                        let now = SystemTime::now()
+                                                            .duration_since(UNIX_EPOCH)
+                                                            .unwrap_or_default()
+                                                            .as_secs();
+                                                        let item = ChatMessageItem {
+                                                            id: format!("poll-{}", now),
+                                                            chat_jid: chat_jid.clone(),
+                                                            sender_jid: "me".to_string(),
+                                                            sender_name: "You".to_string(),
+                                                            text: format!("📊 Poll: {}", name),
+                                                            timestamp: now,
+                                                            from_me: true,
+                                                            status: "sent".to_string(),
+                                                            media_type: None,
+                                                            media_duration: None,
+                                                            thumbnail_data: None,
+                                                            file_name: None,
+                                                            file_size: None,
+                                                            media_url: None,
+                                                            reactions: Vec::new(),
+                                                            starred: false,
+                                                        };
+                                                        {
+                                                            let mut s = state_clone.write().await;
+                                                            s.messages.entry(chat_jid.clone()).or_default().push(item.clone());
+                                                            if let Some(c) = s.chats.get_mut(&chat_jid) {
+                                                                c.last_message = Some(item.text.clone());
+                                                                c.timestamp = now;
+                                                            }
+                                                            save_disk_cache(&s);
+                                                        }
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::NewMessage(item)));
+                                                    }
+                                                    Err(e) => {
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Poll failed: {}", e))));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::CreateGroup { name, participants_csv } => {
+                                        let participants: Vec<GroupParticipantOptions> = participants_csv
+                                            .split(',')
+                                            .map(|p| p.trim().to_string())
+                                            .filter(|p| p.len() >= 8)
+                                            .filter_map(|p| p.parse::<Jid>().ok())
+                                            .map(|jid| GroupParticipantOptions::builder().jid(jid).build())
+                                            .collect();
+                                        if participants.is_empty() {
+                                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error("Add at least one member phone number.".to_string())));
+                                        } else {
+                                            match client
+                                                .groups()
+                                                .create_group(GroupCreateOptions::builder().subject(name.clone()).participants(participants).build())
+                                                .await
+                                            {
+                                                Ok(result) => {
+                                                    let gid = result.metadata.id.to_string();
+                                                    let subject = result.metadata.subject.clone().unwrap_or_else(|| name.clone());
+                                                    let now = SystemTime::now()
+                                                        .duration_since(UNIX_EPOCH)
+                                                        .unwrap_or_default()
+                                                        .as_secs();
+                                                    {
+                                                        let mut s = state_clone.write().await;
+                                                        s.chats.entry(gid.clone()).or_insert_with(|| ChatContact {
+                                                            jid: gid.clone(),
+                                                            name: subject.clone(),
+                                                            push_name: None,
+                                                            avatar_url: None,
+                                                            last_message: None,
+                                                            timestamp: now,
+                                                            unread_count: 0,
+                                                            is_pinned: false,
+                                                            is_online: false,
+                                                            is_group: true,
+                                                            is_channel: false,
+                                                            archived: false,
+                                                            muted: false,
+                                                        });
+                                                        s.pushnames.insert(gid.clone(), subject);
+                                                        save_disk_cache(&s);
+                                                        let mut list: Vec<ChatContact> = s.chats.values().cloned().collect();
+                                                        list.sort_by(|a, b| {
+                                                            if a.is_pinned != b.is_pinned {
+                                                                return b.is_pinned.cmp(&a.is_pinned);
+                                                            }
+                                                            b.timestamp.cmp(&a.timestamp)
+                                                        });
+                                                        drop(s);
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatList(list)));
+                                                    }
+                                                    println!("[Lotus WA] Group created: {}", gid);
+                                                }
+                                                Err(e) => {
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Group creation failed: {}", e))));
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::SetAbout { text } => {
+                                        match client.profile().set_text_status(&text, None, TextStatusExpiry::Never).await {
+                                            Ok(_) => {
+                                                println!("[Lotus WA] About text updated");
+                                            }
+                                            Err(e) => {
+                                                let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("About update failed: {}", e))));
+                                            }
+                                        }
+                                    }
+
                                     WaCommand::NewChat { phone, name } => {
                                         let digits: String = phone.chars().filter(|c| c.is_ascii_digit()).collect();
                                         let jid_str = format!("{}@s.whatsapp.net", digits);
@@ -1563,6 +2064,8 @@ impl WaManager {
                                                                 name: display,
                                                                 push_name: None,
                                                                 avatar_url: None,
+                                                                archived: false,
+                                                                muted: false,
                                                                 last_message: None,
                                                                 timestamp: now,
                                                                 unread_count: 0,
@@ -1896,6 +2399,7 @@ impl WaManager {
                                                             file_name,
                                                             file_size,
                                                             media_url: None,
+                                                            starred: false,
                                                             reactions: Vec::new(),
                                                         });
                                                         msg_count += 1;
@@ -1931,6 +2435,8 @@ impl WaManager {
                                                     name,
                                                     push_name: None,
                                                     avatar_url: None,
+                                                    archived: false,
+                                                    muted: false,
                                                     last_message: last_msg,
                                                     timestamp,
                                                     unread_count: unread,
@@ -2115,6 +2621,7 @@ impl WaManager {
                                                 file_name,
                                                 file_size,
                                                 media_url: None,
+                                                starred: false,
                                                 reactions: Vec::new(),
                                             };
 
@@ -2131,18 +2638,69 @@ impl WaManager {
                                                         let dl_chat = chat_jid.clone();
                                                         let dl_id = id.clone();
                                                         let dl_ext = raw.ext.clone();
+                                                        let dl_sender = sender_jid.clone();
+                                                        let dl_from_me = from_me;
                                                         tokio::spawn(async move {
-                                                            download_and_store(
+                                                            if let Err(e) = download_and_store(
                                                                 &dl_client,
                                                                 &dl_dir,
                                                                 &dl_chat,
                                                                 &dl_id,
-                                                                p,
-                                                                dl_ext,
+                                                                match raw.to_download_params() {
+                                                                    Ok(p2) => p2,
+                                                                    Err(e2) => {
+                                                                        eprintln!("[Lotus WA] Bad media params on retry: {}", e2);
+                                                                        return;
+                                                                    }
+                                                                },
+                                                                dl_ext.clone(),
                                                                 &dl_state,
                                                                 &dl_proxy,
                                                             )
-                                                            .await;
+                                                            .await
+                                                            {
+                                                                // CDN lost the media — ask the phone to
+                                                                // re-upload, then try once more.
+                                                                if e.contains("404") || e.contains("410") {
+                                                                    if raw.media_key.len() == 32 {
+                                                                        if let (Ok(chat), Ok(mid)) = (
+                                                                            dl_chat.parse::<Jid>(),
+                                                                            MessageId::new(&dl_id),
+                                                                        ) {
+                                                                            let sender = if dl_from_me {
+                                                                                None
+                                                                            } else {
+                                                                                dl_sender.parse::<Jid>().ok()
+                                                                            };
+                                                                            if let Ok(target) = MessageRef::new(&chat, mid, sender.as_ref(), dl_from_me) {
+                                                                                let mut key = [0u8; 32];
+                                                                                key.copy_from_slice(&raw.media_key);
+                                                                                let req = MediaReuploadRequest { target, media_key: &key };
+                                                                                match dl_client.media_reupload().request(&req).await {
+                                                                                    Ok(_) => {
+                                                                                        let _ = download_and_store(
+                                                                                            &dl_client,
+                                                                                            &dl_dir,
+                                                                                            &dl_chat,
+                                                                                            &dl_id,
+                                                                                            p,
+                                                                                            dl_ext,
+                                                                                            &dl_state,
+                                                                                            &dl_proxy,
+                                                                                        )
+                                                                                        .await;
+                                                                                    }
+                                                                                    Err(e2) => {
+                                                                                        eprintln!("[Lotus WA] Media re-upload request failed: {:?}", e2);
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    eprintln!("[Lotus WA] Media download failed for {}: {}", dl_id, e);
+                                                                }
+                                                            }
                                                         });
                                                     }
                                                 }
@@ -2156,6 +2714,8 @@ impl WaManager {
                                                 name: chat_name,
                                                 push_name: Some(sender_name.clone()),
                                                 avatar_url: None,
+                                                archived: false,
+                                                muted: false,
                                                 last_message: Some(text.clone()),
                                                 timestamp,
                                                 unread_count: 0,
@@ -2340,6 +2900,53 @@ impl WaManager {
                                         }
                                         save_disk_cache(&s);
                                         drop(s);
+                                    }
+
+                                    E::StarUpdate(st) => {
+                                        let starred = st.action.starred.unwrap_or(true);
+                                        let jid = st.chat_jid.to_string();
+                                        let mid = st.message_id.clone();
+                                        let mut s = state_clone.write().await;
+                                        if let Some(ms) = s.messages.get_mut(&jid) {
+                                            for m in ms.iter_mut() {
+                                                if m.id == mid {
+                                                    m.starred = starred;
+                                                }
+                                            }
+                                        }
+                                        save_disk_cache(&s);
+                                        drop(s);
+                                        let ev = WaBackendEvent::MessageStarred { chat_jid: jid, msg_id: mid, starred };
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    E::MuteUpdate(m) => {
+                                        let muted = m.action.muted.unwrap_or(false);
+                                        let jid = m.jid.to_string();
+                                        let mut s = state_clone.write().await;
+                                        if let Some(c) = s.chats.get_mut(&jid) {
+                                            c.muted = muted;
+                                        }
+                                        save_disk_cache(&s);
+                                    }
+
+                                    E::ArchiveUpdate(a) => {
+                                        let archived = a.action.archived.unwrap_or(false);
+                                        let jid = a.jid.to_string();
+                                        let mut s = state_clone.write().await;
+                                        if let Some(c) = s.chats.get_mut(&jid) {
+                                            c.archived = archived;
+                                        }
+                                        save_disk_cache(&s);
+                                        let mut list: Vec<ChatContact> = s.chats.values().cloned().collect();
+                                        list.sort_by(|a, b| {
+                                            if a.is_pinned != b.is_pinned {
+                                                return b.is_pinned.cmp(&a.is_pinned);
+                                            }
+                                            b.timestamp.cmp(&a.timestamp)
+                                        });
+                                        drop(s);
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatList(list)));
                                     }
 
                                     _ => {}

@@ -1719,6 +1719,8 @@
             <div class="filter-chip" data-filter="favorites">Favorites</div>
             <div class="filter-chip" data-filter="groups">Groups</div>
             <div class="filter-chip" data-filter="direct">Direct</div>
+<div class="filter-chip" data-filter="archived">Archived</div>
+<div class="filter-chip" data-filter="starred">Starred</div>
           </div>
 
           <!-- Scrollable Chat Cards List -->
@@ -1787,7 +1789,8 @@
           </div>
 
           <!-- Floating Bottom Composer -->
-          <div class="convo-floating-composer" id="composer-bar">
+          <div id="reply-header" style="display: none; align-items: center; gap: 10px; padding: 10px 16px; margin: 0 24px 8px 24px; border-radius: 14px; background: rgba(37, 211, 102, 0.10); border: 1px solid rgba(37, 211, 102, 0.35);"></div>
+  <div class="convo-floating-composer" id="composer-bar">
             <!-- Attachment Button -->
             <button class="composer-btn" id="btn-attachment" title="Attach Photos or Files">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
@@ -1850,6 +1853,12 @@
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
                 </div>
                 Photos & Images
+              </div>
+              <div class="popover-item" id="opt-attach-poll">
+                <div class="popover-item-icon" style="background: #10b981;">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+                </div>
+                Create Poll
               </div>
               <div class="popover-item" id="opt-attach-doc">
                 <div class="popover-item-icon" style="background: #3b82f6;">
@@ -1951,6 +1960,24 @@
     </div>
   </div>
 
+  <div class="spatial-modal-overlay" id="modal-poll">
+    <div class="spatial-modal-card">
+      <button class="modal-close-btn" onclick="document.getElementById('modal-poll').classList.remove('active')">✕</button>
+      <h2 style="font-size: 18px; font-weight: 700;">Create Poll</h2>
+      <input type="text" class="modal-input" id="poll-question" placeholder="Poll question" />
+      <input type="text" class="modal-input" id="poll-options" placeholder="Options separated by | (Yes | No | Maybe)" />
+      <button class="modal-submit-btn" id="btn-create-poll">Send Poll</button>
+    </div>
+  </div>
+
+  <div class="spatial-modal-overlay" id="modal-forward">
+    <div class="spatial-modal-card" style="max-width: 420px; max-height: 70vh; overflow-y: auto;">
+      <button class="modal-close-btn" onclick="document.getElementById('modal-forward').classList.remove('active')">✕</button>
+      <h2 style="font-size: 18px; font-weight: 700;">Forward to…</h2>
+      <div id="forward-list"></div>
+    </div>
+  </div>
+
   <!-- MODAL: ADD NEW CONTACT / CHAT -->
   <div class="spatial-modal-overlay" id="modal-new-chat">
     <div class="spatial-modal-card">
@@ -1982,6 +2009,9 @@
       
       <label style="font-size: 12px; font-weight: 600; color: var(--text-muted);">Your Initials (for avatar)</label>
       <input type="text" class="modal-input" id="profile-initials-input" placeholder="ME" maxlength="3" />
+
+      <label style="font-size: 12px; font-weight: 600; color: var(--text-muted);">About / Status Text</label>
+      <input type="text" class="modal-input" id="profile-about-input" placeholder="What's happening?" />
 
       <div style="display: flex; gap: 10px; margin-top: 6px;">
         <button class="modal-submit-btn" id="btn-save-profile" style="flex: 1;">Save Profile</button>
@@ -2229,14 +2259,20 @@
       container.innerHTML = '';
 
       let list = chatsStore;
-      if (filter === 'unread') {
-        list = list.filter(c => c.unread > 0);
+      if (filter === 'archived') {
+        list = list.filter(c => c.archived);
+      } else if (filter === 'starred') {
+        list = list.filter(c => c.messages.some(m => m.starred));
+      } else if (filter === 'unread') {
+        list = list.filter(c => !c.archived && c.unread > 0);
       } else if (filter === 'groups') {
-        list = list.filter(c => c.isGroup);
+        list = list.filter(c => !c.archived && c.isGroup);
       } else if (filter === 'direct') {
-        list = list.filter(c => !c.isGroup);
+        list = list.filter(c => !c.archived && !c.isGroup);
       } else if (filter === 'favorites') {
-        list = list.filter(c => c.pinned);
+        list = list.filter(c => !c.archived && c.pinned);
+      } else {
+        list = list.filter(c => !c.archived);
       }
 
       if (searchQuery.trim()) {
@@ -2287,6 +2323,11 @@
       const card = document.createElement('div');
       card.className = `chat-card ${chat.id === currentChatId ? 'active' : ''}`;
       card.onclick = () => selectChat(chat.id);
+
+      card.oncontextmenu = (e) => {
+        e.preventDefault();
+        showChatMenu(e.clientX, e.clientY, chat);
+      };
 
       card.innerHTML = `
         <div class="chat-avatar-wrap">
@@ -2514,6 +2555,9 @@
             <button class="picker-emoji-btn" onclick="addReaction('${msg.id}', '😮')">😮</button>
             <button class="picker-emoji-btn" onclick="addReaction('${msg.id}', '😢')">😢</button>
             <button class="picker-emoji-btn" onclick="addReaction('${msg.id}', '🙏')">🙏</button>
+            <button class="picker-emoji-btn" title="Reply" onclick="startReply('${msg.id}')">↩</button>
+            <button class="picker-emoji-btn" title="${msg.starred ? 'Unstar' : 'Star'}" onclick="toggleStar('${msg.id}')">${msg.starred ? '⭐' : '☆'}</button>
+            <button class="picker-emoji-btn" title="Forward" onclick="openForward('${msg.id}')">➦</button>
             ${msg.isMe && !msg.media_type ? `<button class="picker-emoji-btn" title="Edit" onclick="editMessage('${msg.id}')">✏️</button>` : ''}
             ${msg.isMe ? `<button class="picker-emoji-btn" title="Delete for everyone" onclick="revokeMessage('${msg.id}')">🗑️</button>` : ''}
           </div>
@@ -2522,6 +2566,7 @@
             ${contentHtml}
             <div class="msg-footer">
               <span>${msg.time || ''}</span>
+              ${msg.starred ? '<span title="Starred">⭐</span>' : ''}
               ${msg.isMe ? renderTicks(msg.status || 'delivered') : ''}
             </div>
             ${tapbackHtml}
@@ -2655,6 +2700,91 @@
       }
     }
 
+    let replyTo = null;
+    function setReplyTo(msg) {
+      replyTo = {
+        id: msg.id,
+        isMe: !!msg.isMe,
+        sender: msg.sender || '',
+        sender_jid: msg.sender_jid || '',
+        text: (msg.text || '').slice(0, 80)
+      };
+      const h = document.getElementById('reply-header');
+      if (h) {
+        h.innerHTML = `<div style="flex:1; text-align:left; min-width:0;"><div style="font-size:11px; color:#25D366; font-weight:700;">↩ Replying to ${escapeHtml(replyTo.isMe ? 'yourself' : (replyTo.sender || 'message'))}</div><div style="font-size:12px; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(replyTo.text)}</div></div><button class="modal-close-btn" style="position:static;" onclick="clearReplyTo()">✕</button>`;
+        h.style.display = 'flex';
+      }
+      composerInput.focus();
+    }
+    function clearReplyTo() {
+      replyTo = null;
+      const h = document.getElementById('reply-header');
+      if (h) h.style.display = 'none';
+    }
+    function startReply(msgId) {
+      const chat = chatsStore.find(c => c.id === currentChatId);
+      if (!chat) return;
+      const msg = chat.messages.find(m => m.id === msgId);
+      if (msg) setReplyTo(msg);
+    }
+    function toggleStar(msgId) {
+      const chat = chatsStore.find(c => c.id === currentChatId);
+      if (!chat) return;
+      const msg = chat.messages.find(m => m.id === msgId);
+      if (!msg) return;
+      if (window.ipcRenderer) {
+        window.ipcRenderer.send('star-message', currentChatId, msgId, !!msg.isMe, msg.sender_jid || '', !msg.starred);
+      }
+    }
+    let forwardMsgId = null;
+    function openForward(msgId) {
+      forwardMsgId = msgId;
+      const list = document.getElementById('forward-list');
+      if (list) {
+        list.innerHTML = chatsStore
+          .map(c => `<div class="chat-card" style="padding:10px 14px; margin-top:6px;" onclick="doForward('${c.id}')"><strong style="font-size:13px;">${escapeHtml(c.name)}</strong></div>`)
+          .join('');
+        document.getElementById('modal-forward').classList.add('active');
+      }
+    }
+    function doForward(toChat) {
+      if (forwardMsgId && window.ipcRenderer) {
+        window.ipcRenderer.send('forward-message', toChat, currentChatId, forwardMsgId);
+        showToast('Forwarded');
+      }
+      forwardMsgId = null;
+      const modal = document.getElementById('modal-forward');
+      if (modal) modal.classList.remove('active');
+    }
+    let chatMenuEl = null;
+    function showChatMenu(x, y, chat) {
+      closeChatMenu();
+      chatMenuEl = document.createElement('div');
+      chatMenuEl.style.cssText = 'position: fixed; z-index: 100000; background: rgba(28,28,32,0.96); color: #fff; border-radius: 12px; padding: 6px; box-shadow: 0 10px 30px rgba(0,0,0,0.4); min-width: 190px; backdrop-filter: blur(10px);';
+      const items = [
+        [chat.muted ? '🔔 Unmute' : '🔕 Mute', () => window.ipcRenderer && window.ipcRenderer.send('mute-chat', chat.id, !chat.muted)],
+        [chat.archived ? '📤 Unarchive' : '📥 Archive', () => window.ipcRenderer && window.ipcRenderer.send('archive-chat', chat.id, !chat.archived)],
+        ['📬 Mark as unread', () => window.ipcRenderer && window.ipcRenderer.send('mark-unread', chat.id)],
+        ['🗑 Delete chat', () => { if (confirm('Delete this chat everywhere?')) window.ipcRenderer && window.ipcRenderer.send('delete-chat-server', chat.id); }],
+      ];
+      items.forEach(([label, fn]) => {
+        const it = document.createElement('div');
+        it.textContent = label;
+        it.style.cssText = 'padding: 9px 14px; font-size: 13px; border-radius: 8px; cursor: pointer;';
+        it.onmouseenter = () => { it.style.background = 'rgba(255,255,255,0.08)'; };
+        it.onmouseleave = () => { it.style.background = 'transparent'; };
+        it.onclick = () => { closeChatMenu(); fn(); };
+        chatMenuEl.appendChild(it);
+      });
+      document.body.appendChild(chatMenuEl);
+      chatMenuEl.style.left = Math.min(x, window.innerWidth - 210) + 'px';
+      chatMenuEl.style.top = Math.min(y, window.innerHeight - 190) + 'px';
+      setTimeout(() => document.addEventListener('click', closeChatMenu, { once: true }), 10);
+    }
+    function closeChatMenu() {
+      if (chatMenuEl) { chatMenuEl.remove(); chatMenuEl = null; }
+    }
+
     function sendMessage() {
       const text = composerInput.value.trim();
       if (!text || !currentChatId) return;
@@ -2663,10 +2793,15 @@
       composerInput.value = '';
 
       if (window.ipcRenderer) {
-        window.ipcRenderer.send('send-message', currentChatId, text);
-        clearTimeout(typingTimer);
-        sendTypingState('paused');
-        typingActive = false;
+        if (replyTo && replyTo.id) {
+          window.ipcRenderer.send('send-reply', currentChatId, text, replyTo.id, !!replyTo.isMe, replyTo.sender_jid || '');
+          clearReplyTo();
+        } else {
+          window.ipcRenderer.send('send-message', currentChatId, text);
+          clearTimeout(typingTimer);
+          sendTypingState('paused');
+          typingActive = false;
+        }
       }
     }
 
@@ -2908,6 +3043,24 @@
     const filePicker = document.getElementById('real-file-picker');
     let currentAttachmentType = 'photo';
 
+    document.getElementById('opt-attach-poll').onclick = () => {
+      attachPopover.classList.remove('active');
+      document.getElementById('modal-poll').classList.add('active');
+    };
+    document.getElementById('btn-create-poll').onclick = () => {
+      const q = document.getElementById('poll-question').value.trim();
+      const opts = document.getElementById('poll-options').value.trim();
+      if (!q || !currentChatId) {
+        showToast('Add a question first');
+        return;
+      }
+      if (window.ipcRenderer) {
+        window.ipcRenderer.send('create-poll', currentChatId, q, opts);
+        document.getElementById('modal-poll').classList.remove('active');
+        document.getElementById('poll-question').value = '';
+        document.getElementById('poll-options').value = '';
+      }
+    };
     document.getElementById('opt-attach-photo').onclick = () => {
       currentAttachmentType = 'photo';
       filePicker.accept = 'image/*';
@@ -2947,6 +3100,21 @@
       reader.readAsDataURL(file);
     };
 
+    // Scroll-up history pagination
+    const messageStreamEl = document.getElementById('message-stream');
+    if (messageStreamEl) {
+      messageStreamEl.addEventListener('scroll', () => {
+        if (messageStreamEl.scrollTop > 40 || !currentChatId || !canSendToBackend(currentChatId)) return;
+        const chat = chatsStore.find(c => c.id === currentChatId);
+        if (!chat || chat.messages.length === 0 || chat.historyDone || chat.historyFetching) return;
+        const oldest = chat.messages[0];
+        chat.historyFetching = true;
+        if (window.ipcRenderer) {
+          window.ipcRenderer.send('fetch-history-page', currentChatId, oldest.id, !!oldest.isMe, Math.round((oldest.timestamp || 0) * 1000));
+        }
+      });
+    }
+
     // ========================================================
     // 6. DYNAMIC NEW CONVERSATION MODAL
     // ========================================================
@@ -2974,6 +3142,22 @@
     document.getElementById('btn-submit-new-chat').onclick = () => {
       const phoneInput = document.getElementById('new-contact-phone');
       const nameInput = document.getElementById('new-contact-name');
+      if (selectedChatTypeGroup) {
+        const groupName = (nameInput.value || '').trim();
+        const members = (phoneInput.value || '').replace(/[^0-9,]/g, '');
+        if (!groupName || members.replace(/,/g, '').length < 8) {
+          showToast('Give the group a name and member numbers, comma separated');
+          return;
+        }
+        if (window.ipcRenderer) {
+          window.ipcRenderer.send('create-group', groupName, members);
+          modalNewChat.classList.remove('active');
+          phoneInput.value = '';
+          nameInput.value = '';
+          showToast('Creating group…');
+        }
+        return;
+      }
       const phone = (phoneInput.value || '').replace(/[^0-9]/g, '');
       if (phone.length < 8) {
         showToast('Enter the full number incl. country code, e.g. 919121669562');
@@ -3018,11 +3202,17 @@
     document.getElementById('btn-save-profile').onclick = () => {
       const pName = document.getElementById('profile-name-input').value.trim() || 'Me';
       const pInitials = document.getElementById('profile-initials-input').value.trim() || 'ME';
+      const aboutEl = document.getElementById('profile-about-input');
+      const pAbout = aboutEl ? aboutEl.value.trim() : '';
       userProfile.name = pName;
       userProfile.initials = pInitials;
       savePersistedData();
       updateProfileUI();
       modalProfile.classList.remove('active');
+      if (pAbout && window.ipcRenderer) {
+        window.ipcRenderer.send('set-about', pAbout);
+        showToast('About updated');
+      }
       const chat = chatsStore.find(c => c.id === currentChatId);
       if (chat) renderMessages(chat.messages);
     };
@@ -3341,7 +3531,9 @@
                   file_size: m.file_size,
                   media_url: m.media_url || null,
                   sender_jid: m.sender_jid || '',
-                  reactions: m.reactions || []
+                  reactions: m.reactions || [],
+                  starred: m.starred || false,
+                  timestamp: m.timestamp || 0
                 }));
                 if (currentChatId === chat_jid) {
                   renderMessages(targetChat.messages);
@@ -3401,7 +3593,9 @@
               file_size: msg.file_size,
               media_url: msg.media_url || null,
               sender_jid: msg.sender_jid || '',
-              reactions: msg.reactions || []
+              reactions: msg.reactions || [],
+              starred: msg.starred || false,
+              timestamp: msg.timestamp || 0
             });
 
             renderChatsList(currentFilter);
@@ -3521,6 +3715,19 @@
                   if (event.payload.chat_jid === currentChatId) {
                     renderMessages(ec.messages);
                   }
+                }
+              }
+            }
+            break;
+
+          case 'MessageStarred':
+            if (event.payload && event.payload.msg_id) {
+              const sc = chatsStore.find(x => x.id === event.payload.chat_jid);
+              if (sc) {
+                const sm = sc.messages.find(x => x.id === event.payload.msg_id);
+                if (sm) {
+                  sm.starred = !!event.payload.starred;
+                  if (event.payload.chat_jid === currentChatId) renderMessages(sc.messages);
                 }
               }
             }
