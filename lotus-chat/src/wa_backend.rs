@@ -1,0 +1,1059 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use serde::{Deserialize, Serialize};
+use tokio::sync::RwLock;
+use whatsapp_rust::prelude::*;
+use whatsapp_rust::store::SqliteStore;
+use whatsapp_rust::types::events as wa_events;
+use whatsapp_rust::wacore::proto_helpers::MessageExt;
+use whatsapp_rust::wacore::store::DevicePropsOverride;
+use whatsapp_rust::wacore::store::device::default_history_sync_config;
+use whatsapp_rust::waproto::whatsapp as wa;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatContact {
+    pub jid: String,
+    pub name: String,
+    pub push_name: Option<String>,
+    pub avatar_url: Option<String>,
+    pub last_message: Option<String>,
+    pub timestamp: u64,
+    pub unread_count: u32,
+    pub is_pinned: bool,
+    pub is_online: bool,
+    pub is_group: bool,
+    pub is_channel: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessageItem {
+    pub id: String,
+    pub chat_jid: String,
+    pub sender_jid: String,
+    pub sender_name: String,
+    pub text: String,
+    pub timestamp: u64,
+    pub from_me: bool,
+    pub status: String, // "sent", "delivered", "read"
+    pub media_type: Option<String>, // "audio", "image", "video", "document", "sticker", "contact", "location"
+    pub media_duration: Option<f32>,
+    pub thumbnail_data: Option<String>, // Base64 data URL
+    pub file_name: Option<String>,
+    pub file_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SavedChatState {
+    pub chats: Vec<ChatContact>,
+    pub messages: HashMap<String, Vec<ChatMessageItem>>,
+    pub pushnames: HashMap<String, String>,
+    pub lid_pn_map: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum WaBackendEvent {
+    QrCode { code: String, svg: String },
+    PairSuccess,
+    Connected { phone: Option<String>, push_name: Option<String> },
+    Disconnected { reason: String },
+    ChatList(Vec<ChatContact>),
+    ChatMessages { chat_jid: String, messages: Vec<ChatMessageItem> },
+    NewMessage(ChatMessageItem),
+    MessageStatus { id: String, status: String },
+    Typing { chat_jid: String, is_typing: bool },
+    Presence { jid: String, is_online: bool },
+    Error(String),
+}
+
+pub enum WaCommand {
+    SendMessage { to_jid: String, text: String },
+    GetChats,
+    GetMessages { chat_jid: String },
+    Relink,
+}
+
+struct ForwardingHandler {
+    event_tx: async_channel::Sender<Arc<wa_events::Event>>,
+}
+
+impl wa_events::EventHandler for ForwardingHandler {
+    fn handle_event(&self, event: Arc<wa_events::Event>) {
+        let _ = self.event_tx.try_send(event);
+    }
+}
+
+pub struct WaEngineState {
+    pub client: Option<Arc<Client>>,
+    pub is_connected: bool,
+    pub phone: Option<String>,
+    pub push_name: Option<String>,
+    pub chats: HashMap<String, ChatContact>,
+    pub messages: HashMap<String, Vec<ChatMessageItem>>,
+    pub pushnames: HashMap<String, String>,
+    pub lid_pn_map: HashMap<String, String>,
+}
+
+pub struct WaManager {
+    pub state: Arc<RwLock<WaEngineState>>,
+    pub cmd_tx: async_channel::Sender<WaCommand>,
+}
+
+fn get_session_dir() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".lotus_chat")
+}
+
+fn get_cache_file() -> PathBuf {
+    get_session_dir().join("chats_cache.json")
+}
+
+fn load_disk_cache() -> SavedChatState {
+    let cache_path = get_cache_file();
+    if cache_path.exists() {
+        if let Ok(data) = std::fs::read_to_string(&cache_path) {
+            if let Ok(mut parsed) = serde_json::from_str::<SavedChatState>(&data) {
+                // Strictly exclude status@broadcast, self-LID, and all dead 0-message contact dumps
+                parsed.chats.retain(|c| {
+                    if c.jid == "status@broadcast"
+                        || c.jid.ends_with("@broadcast")
+                        || c.jid.starts_with("124760277123144")
+                    {
+                        return false;
+                    }
+                    let has_messages = parsed.messages.get(&c.jid).map(|m| !m.is_empty()).unwrap_or(false);
+                    c.last_message.is_some() || c.unread_count > 0 || c.is_pinned || c.is_group || c.is_channel || c.timestamp > 0 || has_messages
+                });
+                return parsed;
+            }
+        }
+    }
+    SavedChatState::default()
+}
+
+fn save_disk_cache(state: &WaEngineState) {
+    let cache_path = get_cache_file();
+    // Only save real active conversations
+    let clean_chats: Vec<ChatContact> = state
+        .chats
+        .values()
+        .filter(|c| {
+            c.jid != "status@broadcast"
+                && !c.jid.ends_with("@broadcast")
+                && !c.jid.starts_with("124760277123144")
+                && (c.last_message.is_some()
+                    || c.unread_count > 0
+                    || c.is_pinned
+                    || c.is_group
+                    || c.is_channel
+                    || c.timestamp > 0
+                    || state.messages.get(&c.jid).map(|m| !m.is_empty()).unwrap_or(false))
+        })
+        .cloned()
+        .collect();
+
+    let to_save = SavedChatState {
+        chats: clean_chats,
+        messages: state.messages.clone(),
+        pushnames: state.pushnames.clone(),
+        lid_pn_map: state.lid_pn_map.clone(),
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&to_save) {
+        let _ = std::fs::write(cache_path, json);
+    }
+}
+
+/// Query lid_pn_mapping from SQLite session.db if present
+fn load_lid_mappings_from_sqlite() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let db_path = get_session_dir().join("session.db");
+    if !db_path.exists() {
+        return map;
+    }
+
+    if let Ok(output) = std::process::Command::new("/usr/bin/sqlite3")
+        .arg(&db_path)
+        .arg("-cmd")
+        .arg(".mode list")
+        .arg("SELECT lid, phone_number FROM lid_pn_mapping;")
+        .output()
+    {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for line in stdout.lines() {
+                let parts: Vec<&str> = line.split('|').collect();
+                if parts.len() == 2 {
+                    let lid = parts[0].trim().trim_matches('\'').to_string();
+                    let pn = parts[1].trim().trim_matches('\'').to_string();
+                    if !lid.is_empty() && !pn.is_empty() {
+                        map.insert(lid.clone(), pn.clone());
+                        map.insert(format!("{}@lid", lid), format!("{}@s.whatsapp.net", pn));
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Format raw phone number into clean readable format (e.g. +91 91216 69562)
+fn format_phone_number(raw: &str) -> String {
+    let cleaned: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if cleaned.starts_with("91") && cleaned.len() == 12 {
+        format!("+91 {} {}", &cleaned[2..7], &cleaned[7..])
+    } else if cleaned.starts_with('1') && cleaned.len() == 11 {
+        format!("+1 ({}) {}-{}", &cleaned[1..4], &cleaned[4..7], &cleaned[7..])
+    } else if cleaned.len() >= 10 {
+        format!("+{}", cleaned)
+    } else if !raw.is_empty() {
+        raw.to_string()
+    } else {
+        "WhatsApp Contact".to_string()
+    }
+}
+
+/// Resolve a clean display name for a contact JID
+fn resolve_display_name(
+    jid: &str,
+    explicit_name: Option<&str>,
+    pushnames: &HashMap<String, String>,
+    lid_to_pn: &HashMap<String, String>,
+) -> String {
+    // 1. Explicit name from conversation proto
+    if let Some(name) = explicit_name {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+
+    // 2. Direct pushname lookup
+    if let Some(pname) = pushnames.get(jid) {
+        let trimmed = pname.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+
+    let raw_id = jid.split('@').next().unwrap_or(jid);
+
+    if let Some(pname) = pushnames.get(raw_id) {
+        let trimmed = pname.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+
+    // 3. Channels / Newsletters
+    if jid.ends_with("@newsletter") {
+        return "WhatsApp Channel".to_string();
+    }
+
+    // 4. Groups
+    if jid.ends_with("@g.us") {
+        return "WhatsApp Group".to_string();
+    }
+
+    // 5. Broadcast (Status updates)
+    if jid == "status@broadcast" || jid.ends_with("@broadcast") {
+        return "Status Updates".to_string();
+    }
+
+    // 6. LID mapping lookup
+    if let Some(pn) = lid_to_pn.get(jid).or_else(|| lid_to_pn.get(raw_id)) {
+        let pn_raw = pn.split('@').next().unwrap_or(pn);
+        if let Some(pname) = pushnames.get(pn).or_else(|| pushnames.get(pn_raw)) {
+            let trimmed = pname.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        return format_phone_number(pn_raw);
+    }
+
+    // 7. Phone number JID
+    if jid.ends_with("@s.whatsapp.net") {
+        return format_phone_number(raw_id);
+    }
+
+    // Only format as phone if it's purely digits and not a WhatsApp 120363 group/channel prefix
+    if raw_id.len() >= 10 && raw_id.chars().all(|c| c.is_ascii_digit()) && !raw_id.starts_with("120363") {
+        return format_phone_number(raw_id);
+    }
+
+    raw_id.to_string()
+}
+
+/// Extract attachment or link preview thumbnail as Base64 Data URL
+fn thumbnail_of(base: &wa::Message) -> Option<String> {
+    use base64::Engine;
+    let bytes = if let Some(image) = base.image_message.as_option() {
+        image.jpeg_thumbnail.as_ref()
+    } else if let Some(video) = base.video_message.as_option() {
+        video.jpeg_thumbnail.as_ref()
+    } else if let Some(document) = base.document_message.as_option() {
+        document.jpeg_thumbnail.as_ref()
+    } else if let Some(location) = base.location_message.as_option() {
+        location.jpeg_thumbnail.as_ref()
+    } else if let Some(text) = base.extended_text_message.as_option() {
+        text.jpeg_thumbnail.as_ref()
+    } else {
+        None
+    };
+
+    bytes.and_then(|b| {
+        if !b.is_empty() {
+            Some(format!(
+                "data:image/jpeg;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(b)
+            ))
+        } else {
+            None
+        }
+    })
+}
+
+/// Parse message content, media, thumbnails, duration, and file metadata
+fn parse_message_payload(
+    base: &wa::Message,
+) -> (
+    String,
+    Option<String>,
+    Option<f32>,
+    Option<String>,
+    Option<String>,
+    Option<u64>,
+) {
+    let thumb = thumbnail_of(base);
+
+    if let Some(conv) = &base.conversation {
+        let trimmed = conv.trim();
+        if !trimmed.is_empty() {
+            return (trimmed.to_string(), None, None, thumb, None, None);
+        }
+    }
+
+    if let Some(ext) = base.extended_text_message.as_option() {
+        if let Some(ref text) = ext.text {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return (trimmed.to_string(), None, None, thumb, None, None);
+            }
+        }
+    }
+
+    if let Some(img) = base.image_message.as_option() {
+        let caption = img.caption.as_deref().unwrap_or("").trim();
+        let text = if caption.is_empty() { "📷 Photo" } else { caption };
+        return (
+            text.to_string(),
+            Some("image".to_string()),
+            None,
+            thumb,
+            None,
+            img.file_length,
+        );
+    }
+
+    if let Some(vid) = base.video_message.as_option() {
+        let caption = vid.caption.as_deref().unwrap_or("").trim();
+        let dur = vid.seconds.map(|s| s as f32);
+        let text = if caption.is_empty() { "🎥 Video" } else { caption };
+        return (
+            text.to_string(),
+            Some("video".to_string()),
+            dur,
+            thumb,
+            None,
+            vid.file_length,
+        );
+    }
+
+    if let Some(aud) = base.audio_message.as_option() {
+        let dur = aud.seconds.map(|s| s as f32);
+        return (
+            "🎤 Voice note".to_string(),
+            Some("audio".to_string()),
+            dur,
+            None,
+            None,
+            aud.file_length,
+        );
+    }
+
+    if let Some(doc) = base.document_message.as_option() {
+        let title = doc
+            .title
+            .as_deref()
+            .or(doc.file_name.as_deref())
+            .unwrap_or("📄 Document")
+            .trim();
+        let text = if title.is_empty() { "📄 Document" } else { title };
+        return (
+            text.to_string(),
+            Some("document".to_string()),
+            None,
+            thumb,
+            doc.file_name.clone(),
+            doc.file_length,
+        );
+    }
+
+    if base.sticker_message.is_set() {
+        return (
+            "💟 Sticker".to_string(),
+            Some("sticker".to_string()),
+            None,
+            thumb,
+            None,
+            None,
+        );
+    }
+
+    if let Some(c) = base.contact_message.as_option() {
+        let name = c.display_name.as_deref().unwrap_or("Contact").trim();
+        return (
+            format!("👤 {}", name),
+            Some("contact".to_string()),
+            None,
+            None,
+            None,
+            None,
+        );
+    }
+
+    if base.location_message.is_set() {
+        return (
+            "📍 Location".to_string(),
+            Some("location".to_string()),
+            None,
+            thumb,
+            None,
+            None,
+        );
+    }
+
+    ("".to_string(), None, None, None, None, None)
+}
+
+impl WaManager {
+    pub fn start(
+        app_event_proxy: tao::event_loop::EventLoopProxy<crate::UserAppEvent>,
+    ) -> Self {
+        let (cmd_tx, cmd_rx) = async_channel::bounded::<WaCommand>(100);
+
+        // Load disk cache and sqlite mappings on startup
+        let cached = load_disk_cache();
+        let mut lid_map = load_lid_mappings_from_sqlite();
+        for (k, v) in cached.lid_pn_map {
+            lid_map.insert(k, v);
+        }
+
+        // Only retain real conversations (exclude status@broadcast, self-LID, and 0-message numbers)
+        let mut chats_map = HashMap::new();
+        for c in cached.chats {
+            if c.jid == "status@broadcast"
+                || c.jid.ends_with("@broadcast")
+                || c.jid.starts_with("124760277123144")
+            {
+                continue;
+            }
+            let has_messages = cached.messages.get(&c.jid).map(|m| !m.is_empty()).unwrap_or(false);
+            if c.last_message.is_some() || c.unread_count > 0 || c.is_pinned || c.is_group || c.is_channel || c.timestamp > 0 || has_messages {
+                chats_map.insert(c.jid.clone(), c);
+            }
+        }
+
+        let state = Arc::new(RwLock::new(WaEngineState {
+            client: None,
+            is_connected: false,
+            phone: None,
+            push_name: None,
+            chats: chats_map,
+            messages: cached.messages,
+            pushnames: cached.pushnames,
+            lid_pn_map: lid_map,
+        }));
+
+        let state_clone = state.clone();
+
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("Failed to initialize Tokio runtime for WhatsApp engine");
+
+            rt.block_on(async move {
+                let session_dir = get_session_dir();
+                let _ = tokio::fs::create_dir_all(&session_dir).await;
+
+                // Outer loop to support fresh re-pairing and Bot re-spawn on Relink
+                loop {
+                    let db_path = session_dir.join("session.db");
+                    println!("[Lotus WA] Initializing session database at {:?}", db_path);
+
+                    let store = match SqliteStore::open(&db_path.to_string_lossy()).await {
+                        Ok(s) => s,
+                        Err(err) => {
+                            eprintln!("[Lotus WA Backend] Error opening session DB: {:?}", err);
+                            let event = WaBackendEvent::Error(format!("Session DB error: {}", err));
+                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(event));
+                            tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
+                            continue;
+                        }
+                    };
+
+                    let (event_tx, event_rx) = async_channel::bounded::<Arc<wa_events::Event>>(2000);
+                    let handler = ForwardingHandler { event_tx };
+
+                    let mut history_config = default_history_sync_config();
+                    history_config.full_sync_days_limit = Some(365);
+                    history_config.full_sync_size_mb_limit = Some(1024);
+                    history_config.storage_quota_mb = Some(2048);
+                    history_config.on_demand_ready = Some(true);
+                    history_config.complete_on_demand_ready = Some(true);
+
+                    let mut app_ver = wa::device_props::AppVersion::default();
+                    app_ver.primary = Some(2);
+                    app_ver.secondary = Some(24);
+                    app_ver.tertiary = Some(44);
+
+                    let device_props = DevicePropsOverride::new()
+                        .with_os("macOS")
+                        .with_version(app_ver)
+                        .with_platform_type(wa::device_props::PlatformType::DESKTOP)
+                        .with_require_full_sync(true)
+                        .with_history_sync_config(history_config);
+
+                    let bot_res = Bot::builder()
+                        .with_backend(store)
+                        .with_device_props(device_props)
+                        .with_event_handler(handler)
+                        .build()
+                        .await;
+
+                    let bot = match bot_res {
+                        Ok(b) => b,
+                        Err(err) => {
+                            eprintln!("[Lotus WA Backend] Failed to build WhatsApp bot: {:?}", err);
+                            let event = WaBackendEvent::Error(format!("WA build error: {}", err));
+                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(event));
+                            tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
+                            continue;
+                        }
+                    };
+
+                    let handle = bot.spawn();
+                    let client = handle.client();
+
+                    {
+                        let mut s = state_clone.write().await;
+                        s.client = Some(client.clone());
+
+                        // Emit cached active chats immediately so UI renders real history
+                        if !s.chats.is_empty() {
+                            let mut list: Vec<ChatContact> = s.chats.values().cloned().collect();
+                            list.sort_by(|a, b| {
+                                if a.is_pinned != b.is_pinned {
+                                    return b.is_pinned.cmp(&a.is_pinned);
+                                }
+                                b.timestamp.cmp(&a.timestamp)
+                            });
+                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatList(list)));
+                        }
+                    }
+
+                    let mut should_relink = false;
+
+                    // Inner Event & Command Loop
+                    loop {
+                        tokio::select! {
+                            cmd_res = cmd_rx.recv() => {
+                                let Ok(cmd) = cmd_res else { break; };
+                                match cmd {
+                                    WaCommand::SendMessage { to_jid, text } => {
+                                        if let Ok(jid) = to_jid.parse::<Jid>() {
+                                            let text_clone = text.clone();
+                                            let to_jid_str = to_jid.clone();
+                                            let now = SystemTime::now()
+                                                .duration_since(UNIX_EPOCH)
+                                                .unwrap_or_default()
+                                                .as_secs();
+
+                                            let res = client.send_text(jid, text).await;
+                                            match res {
+                                                Ok(send_res) => {
+                                                    let msg_id = send_res.message_id.to_string();
+                                                    let msg_item = ChatMessageItem {
+                                                        id: msg_id.clone(),
+                                                        chat_jid: to_jid_str.clone(),
+                                                        sender_jid: "me".to_string(),
+                                                        sender_name: "You".to_string(),
+                                                        text: text_clone.clone(),
+                                                        timestamp: now,
+                                                        from_me: true,
+                                                        status: "sent".to_string(),
+                                                        media_type: None,
+                                                        media_duration: None,
+                                                        thumbnail_data: None,
+                                                        file_name: None,
+                                                        file_size: None,
+                                                    };
+
+                                                    {
+                                                        let mut s = state_clone.write().await;
+                                                        s.messages.entry(to_jid_str.clone()).or_default().push(msg_item.clone());
+                                                        if let Some(c) = s.chats.get_mut(&to_jid_str) {
+                                                            c.last_message = Some(text_clone);
+                                                            c.timestamp = now;
+                                                        }
+                                                        save_disk_cache(&s);
+                                                    }
+
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::NewMessage(msg_item)));
+                                                }
+                                                Err(e) => {
+                                                    eprintln!("[Lotus WA] Send failed: {:?}", e);
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::GetChats => {
+                                        let s = state_clone.read().await;
+                                        let mut list: Vec<ChatContact> = s.chats.values().cloned().collect();
+                                        list.sort_by(|a, b| {
+                                            if a.is_pinned != b.is_pinned {
+                                                return b.is_pinned.cmp(&a.is_pinned);
+                                            }
+                                            b.timestamp.cmp(&a.timestamp)
+                                        });
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatList(list)));
+                                    }
+
+                                    WaCommand::GetMessages { chat_jid } => {
+                                        let s = state_clone.read().await;
+                                        let msgs = s.messages.get(&chat_jid).cloned().unwrap_or_default();
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatMessages {
+                                            chat_jid,
+                                            messages: msgs,
+                                        }));
+                                    }
+
+                                    WaCommand::Relink => {
+                                        println!("[Lotus WA] Relink initiated: aborting current session to start fresh pairing...");
+                                        should_relink = true;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            ev_res = event_rx.recv() => {
+                                let Ok(wa_ev) = ev_res else { break; };
+                                use wa_events::Event as E;
+                                match &*wa_ev {
+                                    E::PairingQrCode(qr) => {
+                                        println!("[Lotus WA] Pairing QR Code generated");
+                                        let qr_str = qr.code.clone();
+                                        let svg = match qrcode::QrCode::new(&qr_str) {
+                                            Ok(c) => c.render::<qrcode::render::svg::Color>()
+                                                .min_dimensions(260, 260)
+                                                .dark_color(qrcode::render::svg::Color("#000000"))
+                                                .light_color(qrcode::render::svg::Color("#ffffff"))
+                                                .build(),
+                                            Err(_) => "".to_string(),
+                                        };
+
+                                        let ev = WaBackendEvent::QrCode {
+                                            code: qr_str,
+                                            svg,
+                                        };
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    E::PairSuccess(_) => {
+                                        println!("[Lotus WA] Device pair success event received!");
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::PairSuccess));
+                                    }
+
+                                    E::Connected(_) => {
+                                        let pn = client.pn();
+                                        let pn_str = pn.as_ref().map(|j| j.to_string());
+                                        let name = Some(client.push_name());
+                                        println!("[Lotus WA] Connected as {:?} ({:?})", name, pn_str);
+                                        {
+                                            let mut s = state_clone.write().await;
+                                            s.is_connected = true;
+                                            s.phone = pn_str.clone();
+                                            s.push_name = name.clone();
+                                        }
+                                        let ev = WaBackendEvent::Connected { phone: pn_str, push_name: name };
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    E::Disconnected(d) => {
+                                        let reason = d.reason.to_string();
+                                        println!("[Lotus WA] Disconnected: {}", reason);
+                                        {
+                                            let mut s = state_clone.write().await;
+                                            s.is_connected = false;
+                                        }
+                                        let ev = WaBackendEvent::Disconnected { reason };
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    // Incremental Streaming HistorySync Reader
+                                    E::HistorySync(lazy) => {
+                                        println!("[Lotus WA] HistorySync received! sync_type: {:?}", lazy.sync_type());
+                                        let mut s = state_clone.write().await;
+
+                                        let mut stream = lazy.stream();
+                                        let mut conv_count = 0;
+                                        let mut msg_count = 0;
+
+                                        // Step 1: Collect conversations from stream first
+                                        let mut raw_convs = Vec::new();
+                                        while let Ok(Some(conv)) = stream.next_conversation() {
+                                            raw_convs.push(conv);
+                                        }
+
+                                        // Step 2: Ingest remainder for pushnames & LID mappings before name resolution
+                                        if let Ok(remainder) = stream.remainder() {
+                                            for p in &remainder.pushnames {
+                                                if let (Some(id), Some(pname)) = (&p.id, &p.pushname) {
+                                                    let trimmed = pname.trim();
+                                                    if !trimmed.is_empty() {
+                                                        s.pushnames.insert(id.clone(), trimmed.to_string());
+                                                        let raw = id.split('@').next().unwrap_or(id);
+                                                        s.pushnames.insert(raw.to_string(), trimmed.to_string());
+                                                    }
+                                                }
+                                            }
+                                            for m in &remainder.phone_number_to_lid_mappings {
+                                                if let (Some(lid), Some(pn)) = (&m.lid_jid, &m.pn_jid) {
+                                                    s.lid_pn_map.insert(lid.clone(), pn.clone());
+                                                    let lid_raw = lid.split('@').next().unwrap_or(lid);
+                                                    let pn_raw = pn.split('@').next().unwrap_or(pn);
+                                                    s.lid_pn_map.insert(lid_raw.to_string(), pn_raw.to_string());
+                                                    s.lid_pn_map.insert(format!("{}@lid", lid_raw), format!("{}@s.whatsapp.net", pn_raw));
+                                                }
+                                            }
+                                        }
+
+                                        // Step 3: Process all conversations with resolved contacts
+                                        for conv in raw_convs {
+                                            let chat_jid = conv.id.clone();
+                                            if chat_jid.is_empty()
+                                                || chat_jid == "status@broadcast"
+                                                || chat_jid.ends_with("@broadcast")
+                                                || chat_jid.starts_with("124760277123144")
+                                            {
+                                                continue;
+                                            }
+
+                                            let is_group = chat_jid.ends_with("@g.us");
+                                            let is_channel = chat_jid.ends_with("@newsletter");
+
+                                            let explicit_name = conv.name.as_deref().or(conv.display_name.as_deref());
+                                            if let Some(n) = explicit_name {
+                                                let trimmed = n.trim();
+                                                if !trimmed.is_empty() {
+                                                    s.pushnames.insert(chat_jid.clone(), trimmed.to_string());
+                                                    let raw = chat_jid.split('@').next().unwrap_or(&chat_jid);
+                                                    s.pushnames.insert(raw.to_string(), trimmed.to_string());
+                                                }
+                                            }
+
+                                            let name = resolve_display_name(
+                                                &chat_jid,
+                                                explicit_name,
+                                                &s.pushnames,
+                                                &s.lid_pn_map,
+                                            );
+
+                                            let timestamp = conv.last_msg_timestamp
+                                                .or(conv.conversation_timestamp)
+                                                .unwrap_or(0);
+                                            let unread = conv.unread_count.unwrap_or(0);
+                                            let is_pinned = conv.pinned.unwrap_or(0) > 0;
+
+                                            let mut chat_messages: Vec<ChatMessageItem> = Vec::new();
+
+                                            for sync_msg in &conv.messages {
+                                                if let Some(web_msg) = sync_msg.message.as_option() {
+                                                    let from_me = web_msg.key.from_me.unwrap_or(false);
+                                                    let msg_id = web_msg.key.id.clone().unwrap_or_default();
+                                                    let msg_ts = web_msg.message_timestamp.unwrap_or(timestamp);
+
+                                                    let sender_jid = web_msg.participant.clone()
+                                                        .or_else(|| web_msg.key.remote_jid.clone())
+                                                        .unwrap_or_else(|| chat_jid.clone());
+
+                                                    let sender_name = if from_me {
+                                                        "You".to_string()
+                                                    } else {
+                                                        resolve_display_name(
+                                                            &sender_jid,
+                                                            web_msg.push_name.as_deref(),
+                                                            &s.pushnames,
+                                                            &s.lid_pn_map,
+                                                        )
+                                                    };
+
+                                                    if let Some(raw_msg) = web_msg.message.as_option() {
+                                                        let base = raw_msg.get_base_message();
+                                                        let (text, media_type, media_duration, thumbnail_data, file_name, file_size) = parse_message_payload(base);
+
+                                                        if text.trim().is_empty() && media_type.is_none() && thumbnail_data.is_none() {
+                                                            continue;
+                                                        }
+
+                                                        chat_messages.push(ChatMessageItem {
+                                                            id: msg_id,
+                                                            chat_jid: chat_jid.clone(),
+                                                            sender_jid,
+                                                            sender_name,
+                                                            text,
+                                                            timestamp: msg_ts,
+                                                            from_me,
+                                                            status: if from_me { "delivered".to_string() } else { "read".to_string() },
+                                                            media_type,
+                                                            media_duration,
+                                                            thumbnail_data,
+                                                            file_name,
+                                                            file_size,
+                                                        });
+                                                        msg_count += 1;
+                                                    }
+                                                }
+                                            }
+
+                                            chat_messages.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+                                            let last_snippet = chat_messages.last().map(|m| m.text.clone());
+
+                                            if !chat_messages.is_empty() {
+                                                let existing = s.messages.entry(chat_jid.clone()).or_default();
+                                                existing.extend(chat_messages);
+                                                existing.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+                                                existing.dedup_by(|a, b| a.id == b.id);
+                                            }
+
+                                            // Retain any active conversation that has activity
+                                            if last_snippet.is_some() || timestamp > 0 || unread > 0 || is_pinned || is_group || is_channel {
+                                                let last_msg = last_snippet.or_else(|| {
+                                                    s.messages.get(&chat_jid).and_then(|ms| ms.last()).map(|m| m.text.clone())
+                                                });
+
+                                                let contact = ChatContact {
+                                                    jid: chat_jid.clone(),
+                                                    name,
+                                                    push_name: None,
+                                                    avatar_url: None,
+                                                    last_message: last_msg,
+                                                    timestamp,
+                                                    unread_count: unread,
+                                                    is_pinned,
+                                                    is_online: false,
+                                                    is_group,
+                                                    is_channel,
+                                                };
+                                                s.chats.insert(chat_jid, contact);
+                                                conv_count += 1;
+                                            }
+                                        }
+
+                                        println!(
+                                            "[Lotus WA] HistorySync processed: {} active chats, {} messages synced (sync_type: {:?})",
+                                            conv_count, msg_count, lazy.sync_type()
+                                        );
+
+                                        save_disk_cache(&s);
+
+                                        let mut list: Vec<ChatContact> = s.chats.values().cloned().collect();
+                                        list.sort_by(|a, b| {
+                                            if a.is_pinned != b.is_pinned {
+                                                return b.is_pinned.cmp(&a.is_pinned);
+                                            }
+                                            b.timestamp.cmp(&a.timestamp)
+                                        });
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::ChatList(list)));
+                                    }
+
+                                    // Real-Time Inbound Messages
+                                    E::Messages(batch) => {
+                                        for inbound in batch.messages.iter() {
+                                            let chat_jid = inbound.info.source.chat.to_string();
+
+                                            // Filter out Status updates and self LID
+                                            if chat_jid == "status@broadcast"
+                                                || chat_jid.ends_with("@broadcast")
+                                                || chat_jid.starts_with("124760277123144")
+                                            {
+                                                continue;
+                                            }
+
+                                            let base = inbound.message.get_base_message();
+                                            let (text, media_type, media_duration, thumbnail_data, file_name, file_size) = parse_message_payload(base);
+
+                                            if text.trim().is_empty() && media_type.is_none() && thumbnail_data.is_none() {
+                                                continue;
+                                            }
+
+                                            let sender_jid = inbound.info.source.sender.to_string();
+                                            let from_me = inbound.info.source.is_from_me;
+                                            let timestamp = inbound.info.timestamp.timestamp() as u64;
+                                            let id = inbound.info.id.to_string();
+
+                                            let mut s = state_clone.write().await;
+
+                                            if !inbound.info.push_name.is_empty() {
+                                                s.pushnames.insert(sender_jid.clone(), inbound.info.push_name.to_string());
+                                            }
+
+                                            let sender_name = if from_me {
+                                                "You".to_string()
+                                            } else {
+                                                resolve_display_name(
+                                                    &sender_jid,
+                                                    if !inbound.info.push_name.is_empty() { Some(&inbound.info.push_name) } else { None },
+                                                    &s.pushnames,
+                                                    &s.lid_pn_map,
+                                                )
+                                            };
+
+                                            let chat_name = resolve_display_name(
+                                                &chat_jid,
+                                                None,
+                                                &s.pushnames,
+                                                &s.lid_pn_map,
+                                            );
+
+                                            let msg_item = ChatMessageItem {
+                                                id: id.clone(),
+                                                chat_jid: chat_jid.clone(),
+                                                sender_jid: sender_jid.clone(),
+                                                sender_name: sender_name.clone(),
+                                                text: text.clone(),
+                                                timestamp,
+                                                from_me,
+                                                status: if from_me { "delivered".to_string() } else { "read".to_string() },
+                                                media_type,
+                                                media_duration,
+                                                thumbnail_data,
+                                                file_name,
+                                                file_size,
+                                            };
+
+                                            s.messages.entry(chat_jid.clone()).or_default().push(msg_item.clone());
+
+                                            let is_group = chat_jid.ends_with("@g.us");
+                                            let is_channel = chat_jid.ends_with("@newsletter");
+
+                                            let entry = s.chats.entry(chat_jid.clone()).or_insert_with(|| ChatContact {
+                                                jid: chat_jid.clone(),
+                                                name: chat_name,
+                                                push_name: Some(sender_name.clone()),
+                                                avatar_url: None,
+                                                last_message: Some(text.clone()),
+                                                timestamp,
+                                                unread_count: if from_me { 0 } else { 1 },
+                                                is_pinned: false,
+                                                is_online: false,
+                                                is_group,
+                                                is_channel,
+                                            });
+
+                                            entry.last_message = Some(msg_item.text.clone());
+                                            entry.timestamp = timestamp;
+                                            if !from_me {
+                                                entry.unread_count += 1;
+                                            }
+
+                                            save_disk_cache(&s);
+                                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::NewMessage(msg_item)));
+                                        }
+                                    }
+
+                                    E::Receipt(r) => {
+                                        let status = match r.r#type {
+                                            whatsapp_rust::types::presence::ReceiptType::Read => "read",
+                                            _ => "delivered",
+                                        };
+                                        for id in &r.message_ids {
+                                            let ev = WaBackendEvent::MessageStatus {
+                                                id: id.to_string(),
+                                                status: status.to_string(),
+                                            };
+                                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                        }
+                                    }
+
+                                    E::ChatPresence(p) => {
+                                        let is_typing = matches!(
+                                            p.state,
+                                            whatsapp_rust::types::presence::ChatActivity::Typing
+                                                | whatsapp_rust::types::presence::ChatActivity::RecordingAudio
+                                        );
+                                        let ev = WaBackendEvent::Typing {
+                                            chat_jid: p.source.chat.to_string(),
+                                            is_typing,
+                                        };
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    E::Presence(p) => {
+                                        let is_online = p.status != whatsapp_rust::types::presence::PresenceStatus::Unavailable;
+                                        let ev = WaBackendEvent::Presence {
+                                            jid: p.from.to_string(),
+                                            is_online,
+                                        };
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+
+                    // Bot abort and fresh session cleanup
+                    handle.abort();
+
+                    if should_relink {
+                        println!("[Lotus WA] Cleaning up old session files for fresh registration...");
+                        let _ = tokio::fs::remove_file(session_dir.join("session.db")).await;
+                        let _ = tokio::fs::remove_file(session_dir.join("session.db-wal")).await;
+                        let _ = tokio::fs::remove_file(session_dir.join("session.db-shm")).await;
+                        let _ = tokio::fs::remove_file(session_dir.join("chats_cache.json")).await;
+
+                        {
+                            let mut s = state_clone.write().await;
+                            s.is_connected = false;
+                            s.phone = None;
+                            s.push_name = None;
+                            s.chats.clear();
+                            s.messages.clear();
+                            s.pushnames.clear();
+                        }
+
+                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Disconnected {
+                            reason: "Pairing fresh device".to_string(),
+                        }));
+                        tokio::time::sleep(tokio::time::Duration::from_millis(600)).await;
+                        // Next iteration of outer loop will spawn a fresh Bot and emit QrCode!
+                    } else {
+                        break;
+                    }
+                }
+            });
+        });
+
+        Self {
+            state,
+            cmd_tx,
+        }
+    }
+}

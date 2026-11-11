@@ -1,0 +1,26 @@
+[package]
+name = "lotus-chat"
+version = "1.0.0"
+edition = "2021"
+authors = ["Lotus Ecosystem"]
+description = "Lotus Chat — Spatial VisionOS WhatsApp Client for macOS"
+
+[dependencies]
+tao = "0.37"
+wry = "0.57"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+cocoa = "0.27"
+objc = "0.2"
+mime_guess = "2.0"
+image = { version = "0.25", default-features = false, features = ["png"] }
+tray-icon = "0.26"
+muda = "0.21"
+tiny_http = "0.12"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "net", "io-util"] }
+whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "e634d245f71d66e2ae55f79ef714c4ca01615ed8", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+async-channel = "2.5"
+dirs = "7.0.0"
+base64 = "0.22"
+

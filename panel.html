@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lotus Chat — OpenHoy Quick Chat</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", sans-serif;
+    }
+
+    body {
+      background: transparent;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 8px;
+    }
+
+    /* OpenHoy Liquid Glass Card Container */
+    .openhoy-panel {
+      width: 100%;
+      height: 100%;
+      background: rgba(26, 28, 34, 0.88);
+      backdrop-filter: blur(48px) saturate(200%);
+      -webkit-backdrop-filter: blur(48px) saturate(200%);
+      border-radius: 24px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45),
+                  inset 0 1px 1.5px rgba(255, 255, 255, 0.35);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      color: #ffffff;
+    }
+
+    /* Header */
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 16px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(255, 255, 255, 0.03);
+    }
+
+    .header-contact {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .header-avatar {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #25D366, #128C7E);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 14px;
+      color: #fff;
+      flex-shrink: 0;
+      position: relative;
+      box-shadow: 0 4px 10px rgba(37, 211, 102, 0.25);
+    }
+
+    .online-indicator {
+      position: absolute;
+      bottom: 0;
+      right: 0;
+      width: 10px;
+      height: 10px;
+      background: #25D366;
+      border-radius: 50%;
+      border: 2px solid #1a1c22;
+    }
+
+    .header-meta {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .header-name {
+      font-size: 14px;
+      font-weight: 600;
+      color: #fff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .header-sub {
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.55);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .action-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .action-btn:hover {
+      background: rgba(255, 255, 255, 0.18);
+      transform: scale(1.05);
+    }
+
+    /* OpenHoy Avatar Strip */
+    .avatar-strip {
+      display: flex;
+      gap: 10px;
+      padding: 10px 14px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      background: rgba(0, 0, 0, 0.12);
+    }
+
+    .avatar-strip::-webkit-scrollbar {
+      display: none;
+    }
+
+    .strip-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .strip-avatar {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.12);
+      border: 2px solid transparent;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      font-weight: 600;
+      position: relative;
+      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .strip-item.active .strip-avatar {
+      border-color: #25D366;
+      box-shadow: 0 0 12px rgba(37, 211, 102, 0.45);
+      transform: scale(1.06);
+    }
+
+    .strip-badge {
+      position: absolute;
+      top: -2px;
+      right: -2px;
+      background: #25D366;
+      color: #000;
+      font-size: 10px;
+      font-weight: 700;
+      min-width: 16px;
+      height: 16px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 4px;
+      border: 1.5px solid #1a1c22;
+    }
+
+    .strip-label {
+      font-size: 10px;
+      color: rgba(255, 255, 255, 0.65);
+      max-width: 48px;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Message Thread */
+    .message-container {
+      flex: 1;
+      padding: 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+    }
+
+    .message-bubble {
+      max-width: 82%;
+      padding: 10px 14px;
+      border-radius: 18px;
+      font-size: 13px;
+      line-height: 1.45;
+      position: relative;
+      word-break: break-word;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+    }
+
+    .message-bubble.incoming {
+      align-self: flex-start;
+      background: rgba(255, 255, 255, 0.10);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-bottom-left-radius: 4px;
+    }
+
+    .message-bubble.outgoing {
+      align-self: flex-end;
+      background: rgba(37, 211, 102, 0.28);
+      color: #fff;
+      border: 1px solid rgba(37, 211, 102, 0.5);
+      border-bottom-right-radius: 4px;
+    }
+
+    .message-meta {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 4px;
+      font-size: 10px;
+      color: rgba(255, 255, 255, 0.5);
+      margin-top: 4px;
+    }
+
+    .message-ticks {
+      color: #34B7F1;
+      font-weight: bold;
+    }
+
+    /* OpenHoy Composer */
+    .composer-bar {
+      padding: 10px 14px 14px;
+      background: rgba(0, 0, 0, 0.22);
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .composer-input-pill {
+      flex: 1;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 20px;
+      padding: 8px 14px;
+      color: #fff;
+      font-size: 13px;
+      outline: none;
+      transition: all 0.2s ease;
+    }
+
+    .composer-input-pill:focus {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: #25D366;
+      box-shadow: 0 0 10px rgba(37, 211, 102, 0.25);
+    }
+
+    .btn-send {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: #25D366;
+      border: none;
+      color: #000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-weight: 700;
+      transition: all 0.15s ease;
+      flex-shrink: 0;
+    }
+
+    .btn-send:hover {
+      transform: scale(1.08);
+      background: #20bd5a;
+    }
+
+    /* Empty State */
+    .empty-state {
+      margin: auto;
+      text-align: center;
+      color: rgba(255, 255, 255, 0.5);
+      font-size: 13px;
+      padding: 20px;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="openhoy-panel">
+    <!-- Header -->
+    <div class="panel-header">
+      <div class="header-contact">
+        <div class="header-avatar" id="active-avatar">
+          <span id="active-initials">WA</span>
+          <div class="online-indicator"></div>
+        </div>
+        <div class="header-meta">
+          <span class="header-name" id="active-name">WhatsApp</span>
+          <span class="header-sub">
+            <span>🔒</span>
+            <span id="active-status">End-to-End Encrypted</span>
+          </span>
+        </div>
+      </div>
+      <div class="header-actions">
+        <!-- Expand to full VisionOS Window button -->
+        <button class="action-btn" id="btn-expand" title="Expand to VisionOS Window">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polyline points="15 3 21 3 21 9"></polyline>
+            <polyline points="9 21 3 21 3 15"></polyline>
+            <line x1="21" y1="3" x2="14" y2="10"></line>
+            <line x1="3" y1="21" x2="10" y2="14"></line>
+          </svg>
+        </button>
+        <!-- Close button -->
+        <button class="action-btn" id="btn-close" title="Close Panel">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- OpenHoy Avatar Strip -->
+    <div class="avatar-strip" id="avatar-strip">
+      <!-- Populated dynamically from WhatsApp chats -->
+    </div>
+
+    <!-- Message Thread -->
+    <div class="message-container" id="message-container">
+      <div class="empty-state" id="empty-state">
+        Loading WhatsApp conversations...
+      </div>
+    </div>
+
+    <!-- Composer Bar -->
+    <div class="composer-bar">
+      <input type="text" class="composer-input-pill" id="composer-input" placeholder="Reply on WhatsApp..." autocomplete="off">
+      <button class="btn-send" id="btn-send" title="Send Message">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+          <line x1="22" y1="2" x2="11" y2="13"></line>
+          <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <script>
+    let chats = [];
+    let currentJid = null;
+    let messagesMap = {};
+
+    const activeAvatar = document.getElementById('active-avatar');
+    const activeInitials = document.getElementById('active-initials');
+    const activeName = document.getElementById('active-name');
+    const activeStatus = document.getElementById('active-status');
+    const avatarStrip = document.getElementById('avatar-strip');
+    const messageContainer = document.getElementById('message-container');
+    const composerInput = document.getElementById('composer-input');
+    const btnSend = document.getElementById('btn-send');
+    const btnExpand = document.getElementById('btn-expand');
+    const btnClose = document.getElementById('btn-close');
+
+    btnExpand.onclick = () => {
+      if (window.ipcRenderer) {
+        window.ipcRenderer.send('open-main-window');
+      }
+    };
+
+    btnClose.onclick = () => {
+      if (window.ipcRenderer) {
+        window.ipcRenderer.send('hide-panel');
+      }
+    };
+
+    function renderStrip() {
+      avatarStrip.innerHTML = '';
+      if (chats.length === 0) {
+        avatarStrip.style.display = 'none';
+        return;
+      }
+      avatarStrip.style.display = 'flex';
+
+      chats.forEach(chat => {
+        const item = document.createElement('div');
+        item.className = 'strip-item' + (chat.jid === currentJid ? ' active' : '');
+        const initials = chat.name.split(' ').map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'W';
+
+        item.innerHTML = `
+          <div class="strip-avatar">
+            <span>${initials}</span>
+            ${chat.unread_count > 0 ? `<div class="strip-badge">${chat.unread_count}</div>` : ''}
+          </div>
+          <div class="strip-label">${chat.name.split(' ')[0]}</div>
+        `;
+
+        item.onclick = () => selectChat(chat.jid);
+        avatarStrip.appendChild(item);
+      });
+    }
+
+    function selectChat(jid) {
+      currentJid = jid;
+      const chat = chats.find(c => c.jid === jid);
+      if (!chat) return;
+
+      activeName.textContent = chat.name;
+      const initials = chat.name.split(' ').map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'W';
+      activeInitials.textContent = initials;
+      activeStatus.textContent = chat.is_online ? 'online' : 'WhatsApp • end-to-end encrypted';
+
+      renderStrip();
+      renderMessages();
+
+      if (window.ipcRenderer) {
+        window.ipcRenderer.send('get-messages', jid);
+      }
+    }
+
+    function renderMessages() {
+      if (!currentJid || !messagesMap[currentJid] || messagesMap[currentJid].length === 0) {
+        messageContainer.innerHTML = `<div class="empty-state">No recent messages.<br>Say hi!</div>`;
+        return;
+      }
+
+      const rawMsgs = messagesMap[currentJid] || [];
+      const msgs = rawMsgs.filter(m => (m.text && m.text.trim()) || m.media_type);
+      if (msgs.length === 0) {
+        messageContainer.innerHTML = `<div class="empty-state">No recent messages.<br>Say hi!</div>`;
+        return;
+      }
+
+      messageContainer.innerHTML = '';
+
+      msgs.forEach(m => {
+        const bubble = document.createElement('div');
+        bubble.className = `message-bubble ${m.from_me ? 'outgoing' : 'incoming'}`;
+        const timeStr = m.timestamp ? new Date(m.timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+        let displayText = m.text || '';
+        if (m.media_type === 'audio') displayText = '🎤 Voice note';
+        else if (m.media_type === 'image' && !displayText) displayText = '📷 Photo';
+        else if (m.media_type === 'video' && !displayText) displayText = '🎥 Video';
+        else if (m.media_type === 'document' && !displayText) displayText = '📄 Document';
+
+        let mediaHtml = '';
+        if (m.thumbnail_data) {
+          mediaHtml = `
+            <div style="margin-bottom:6px; border-radius:12px; overflow:hidden; position:relative; background:rgba(0,0,0,0.25);">
+              <img src="${m.thumbnail_data}" style="width:100%; max-height:160px; object-fit:cover; display:block; border-radius:12px;" />
+              ${m.media_type === 'video' ? `
+                <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,0.2);">
+                  <div style="background:rgba(0,0,0,0.65); border:1px solid rgba(255,255,255,0.25); border-radius:14px; padding:3px 8px; font-size:11px; font-weight:600; display:flex; align-items:center; gap:4px; color:#fff;">
+                    ▶ ${m.media_duration ? Math.round(m.media_duration) + 's' : 'Video'}
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }
+
+        bubble.innerHTML = `
+          ${mediaHtml}
+          ${displayText && displayText !== '📷 Photo' && displayText !== '🎥 Video' ? `<div>${escapeHtml(displayText)}</div>` : ''}
+          <div class="message-meta">
+            <span>${timeStr}</span>
+            ${m.from_me ? `<span class="message-ticks">✓✓</span>` : ''}
+          </div>
+        `;
+        messageContainer.appendChild(bubble);
+      });
+
+      messageContainer.scrollTop = messageContainer.scrollHeight;
+    }
+
+    function escapeHtml(str) {
+      return (str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function sendMessage() {
+      const text = composerInput.value.trim();
+      if (!text || !currentJid) return;
+
+      if (window.ipcRenderer) {
+        window.ipcRenderer.send('send-message', currentJid, text);
+      }
+      composerInput.value = '';
+    }
+
+    btnSend.onclick = sendMessage;
+    composerInput.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    };
+
+    // IPC Events Listener
+    if (window.ipcRenderer) {
+      window.ipcRenderer.on('wa_event', (event) => {
+        if (!event) return;
+
+        switch (event.type) {
+          case 'ChatList':
+            chats = (event.payload || []).filter(c => {
+              return c.jid !== 'status@broadcast'
+                && !c.jid.endsWith('@broadcast')
+                && !c.jid.startsWith('124760277123144')
+                && (c.last_message || c.unread_count > 0 || c.is_pinned || c.is_group || c.is_channel || c.timestamp > 0);
+            });
+            if (chats.length > 0 && !currentJid) {
+              selectChat(chats[0].jid);
+            } else {
+              renderStrip();
+            }
+            break;
+
+          case 'ChatMessages':
+            if (event.payload && event.payload.chat_jid) {
+              const { chat_jid, messages } = event.payload;
+              messagesMap[chat_jid] = (messages || []).filter(m => (m.text && m.text.trim()) || m.media_type || m.thumbnail_data);
+              if (currentJid === chat_jid) {
+                renderMessages();
+              }
+            }
+            break;
+
+          case 'NewMessage':
+            const msg = event.payload;
+            if (msg) {
+              messagesMap[msg.chat_jid] = messagesMap[msg.chat_jid] || [];
+              messagesMap[msg.chat_jid].push(msg);
+
+              // Update or add chat in list
+              let c = chats.find(x => x.jid === msg.chat_jid);
+              if (c) {
+                c.last_message = msg.text;
+                c.timestamp = msg.timestamp;
+                if (!msg.from_me && msg.chat_jid !== currentJid) {
+                  c.unread_count = (c.unread_count || 0) + 1;
+                }
+              } else {
+                chats.unshift({
+                  jid: msg.chat_jid,
+                  name: msg.sender_name,
+                  last_message: msg.text,
+                  timestamp: msg.timestamp,
+                  unread_count: msg.from_me ? 0 : 1,
+                  is_online: false
+                });
+              }
+
+              if (msg.chat_jid === currentJid) {
+                renderMessages();
+              }
+              renderStrip();
+            }
+            break;
+
+          case 'Connected':
+            activeStatus.textContent = 'Connected • ' + (event.payload.phone || 'WhatsApp');
+            break;
+
+          case 'Disconnected':
+            activeStatus.textContent = 'Reconnecting...';
+            break;
+        }
+      });
+
+      // Request initial chats
+      window.ipcRenderer.send('get-chats');
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,3237 @@
+<!DOCTYPE html>
+<html lang="en" data-spatial-theme="visionos-warm">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lotus Chat — Spatial VisionOS WhatsApp Client</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    /* ========================================================
+       APPLE VISIONOS / SPATIAL DESIGN TOKENS
+       ======================================================== */
+    :root {
+      /* Warm Frosted Glass (VisionOS Default, matching reference) */
+      --glass-slab: rgba(234, 227, 216, 0.78);
+      --glass-dock: rgba(226, 218, 206, 0.88);
+      --glass-island: rgba(220, 212, 198, 0.92);
+      --glass-card: rgba(255, 255, 255, 0.65);
+      --glass-card-hover: rgba(255, 255, 255, 0.92);
+      --glass-bubble-in: rgba(255, 255, 255, 0.75);
+      --glass-bubble-out: rgba(37, 211, 102, 0.22);
+      --glass-bubble-out-border: rgba(37, 211, 102, 0.45);
+
+      --specular-border: rgba(0, 0, 0, 0.12);
+      --specular-border-subtle: rgba(0, 0, 0, 0.08);
+      --specular-border-strong: rgba(0, 0, 0, 0.22);
+      --specular-inner: inset 0 1px 1.5px rgba(255, 255, 255, 0.90);
+      --specular-inner-slab: inset 0 1px 2px rgba(255, 255, 255, 0.95);
+
+      --spatial-shadow: 0 18px 42px rgba(0, 0, 0, 0.18);
+      --island-shadow: 0 10px 24px rgba(0, 0, 0, 0.14);
+      --dock-shadow: 0 12px 28px rgba(0, 0, 0, 0.16);
+
+      --text-primary: #111113;
+      --text-secondary: #2c2c30;
+      --text-muted: #5c5c62;
+
+      /* WhatsApp Brand Accents */
+      --wa-green: #25D366;
+      --wa-green-dark: #128C7E;
+      --wa-teal: #075E54;
+      --wa-blue-ticks: #34B7F1;
+      --accent-blue: #007aff;
+      --accent-red: #ff3b30;
+      --accent-gold: #f59e0b;
+
+      --backdrop-blur: blur(36px) saturate(180%);
+    }
+
+    /* Obsidian Dark Spatial Theme */
+    [data-spatial-theme="obsidian-dark"] {
+      --glass-slab: rgba(18, 20, 26, 0.76);
+      --glass-dock: rgba(24, 26, 32, 0.84);
+      --glass-island: rgba(28, 30, 38, 0.90);
+      --glass-card: rgba(255, 255, 255, 0.06);
+      --glass-card-hover: rgba(255, 255, 255, 0.12);
+      --glass-bubble-in: rgba(255, 255, 255, 0.09);
+      --glass-bubble-out: rgba(37, 211, 102, 0.25);
+      --glass-bubble-out-border: rgba(37, 211, 102, 0.50);
+
+      --specular-border: rgba(255, 255, 255, 0.08);
+      --specular-border-subtle: rgba(255, 255, 255, 0.05);
+      --specular-border-strong: rgba(255, 255, 255, 0.18);
+      --specular-inner: inset 0 1px 1.2px rgba(255, 255, 255, 0.16);
+      --specular-inner-slab: inset 0 1px 1.5px rgba(255, 255, 255, 0.20);
+
+      --spatial-shadow: 0 22px 50px rgba(0, 0, 0, 0.45);
+      --island-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+      --dock-shadow: 0 14px 32px rgba(0, 0, 0, 0.40);
+
+      --text-primary: #ffffff;
+      --text-secondary: #f1f5f9;
+      --text-muted: #94a3b8;
+    }
+
+    /* Pure Light Theme */
+    [data-spatial-theme="pure-light"] {
+      --glass-slab: rgba(248, 248, 250, 0.86);
+      --glass-dock: rgba(240, 240, 244, 0.94);
+      --glass-island: rgba(244, 244, 248, 0.96);
+      --glass-card: rgba(255, 255, 255, 0.88);
+      --glass-card-hover: rgba(255, 255, 255, 1);
+      --glass-bubble-in: rgba(255, 255, 255, 0.98);
+      --glass-bubble-out: rgba(37, 211, 102, 0.26);
+      --glass-bubble-out-border: rgba(37, 211, 102, 0.5);
+
+      --specular-border: rgba(0, 0, 0, 0.14);
+      --specular-border-subtle: rgba(0, 0, 0, 0.08);
+      --specular-border-strong: rgba(0, 0, 0, 0.24);
+      --specular-inner: inset 0 1px 1.5px rgba(255, 255, 255, 0.98);
+      --specular-inner-slab: inset 0 1px 2px rgba(255, 255, 255, 1.0);
+
+      --spatial-shadow: 0 18px 40px rgba(0, 0, 0, 0.14);
+      --island-shadow: 0 10px 22px rgba(0, 0, 0, 0.10);
+      --dock-shadow: 0 12px 26px rgba(0, 0, 0, 0.12);
+
+      --text-primary: #000000;
+      --text-secondary: #18181b;
+      --text-muted: #52525b;
+    }
+
+    /* Midnight Sapphire Theme */
+    [data-spatial-theme="midnight-sapphire"] {
+      --glass-slab: rgba(14, 22, 36, 0.78);
+      --glass-dock: rgba(18, 28, 46, 0.86);
+      --glass-island: rgba(22, 34, 54, 0.92);
+      --glass-card: rgba(255, 255, 255, 0.07);
+      --glass-card-hover: rgba(255, 255, 255, 0.14);
+      --glass-bubble-in: rgba(255, 255, 255, 0.10);
+      --glass-bubble-out: rgba(0, 122, 255, 0.28);
+      --glass-bubble-out-border: rgba(0, 122, 255, 0.55);
+
+      --specular-border: rgba(255, 255, 255, 0.10);
+      --specular-border-subtle: rgba(255, 255, 255, 0.06);
+      --specular-border-strong: rgba(255, 255, 255, 0.20);
+      --specular-inner: inset 0 1px 1.5px rgba(255, 255, 255, 0.22);
+      --specular-inner-slab: inset 0 1px 2px rgba(255, 255, 255, 0.24);
+
+      --spatial-shadow: 0 24px 55px rgba(2, 6, 18, 0.55);
+      --island-shadow: 0 12px 30px rgba(2, 6, 18, 0.45);
+      --dock-shadow: 0 14px 34px rgba(2, 6, 18, 0.50);
+
+      --text-primary: #f8fafc;
+      --text-secondary: #e2e8f0;
+      --text-muted: #94a3b8;
+    }
+
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: transparent !important;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      color: var(--text-primary);
+      transition: color 0.25s ease;
+    }
+
+    /* Ambient Spatial Environment Backdrop */
+    .spatial-backdrop {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      z-index: 0;
+      background: radial-gradient(circle at 50% 30%, rgba(255, 255, 255, 0.04) 0%, transparent 70%);
+      opacity: 0.9;
+    }
+
+    /* Master Workspace */
+    .spatial-workspace {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      padding: 20px 24px 20px 24px;
+      display: flex;
+      gap: 18px;
+      align-items: stretch;
+      z-index: 10;
+    }
+
+    /* ========================================================
+       1. LEFT DETACHED FLOATING ORNAMENT (VERTICAL PILL DOCK)
+       ======================================================== */
+    .spatial-dock {
+      width: 58px;
+      background: var(--glass-dock);
+      border: 1px solid var(--specular-border);
+      box-shadow: var(--dock-shadow), var(--specular-inner);
+      border-radius: 36px;
+      backdrop-filter: var(--backdrop-blur);
+      -webkit-backdrop-filter: var(--backdrop-blur);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px 0;
+      gap: 12px;
+      flex-shrink: 0;
+      z-index: 20;
+      transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .dock-brand {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(135deg, rgba(37, 211, 102, 0.9), rgba(18, 140, 126, 0.9));
+      box-shadow: 0 4px 12px rgba(37, 211, 102, 0.35), var(--specular-inner);
+      margin-bottom: 4px;
+      cursor: pointer;
+      transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .dock-brand:hover {
+      transform: scale(1.08);
+    }
+
+    .dock-brand svg {
+      width: 22px;
+      height: 22px;
+      fill: #ffffff;
+    }
+
+    .dock-divider {
+      width: 24px;
+      height: 1px;
+      background: var(--specular-border);
+      margin: 2px 0;
+    }
+
+    .dock-btn {
+      position: relative;
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    .dock-btn:hover {
+      background: var(--glass-card-hover);
+      color: var(--text-primary);
+      transform: scale(1.06);
+    }
+    .dock-btn.active {
+      background: var(--glass-card);
+      border-color: var(--specular-border);
+      box-shadow: var(--specular-inner);
+      color: var(--wa-green);
+    }
+    .dock-btn svg {
+      stroke-width: 2.1;
+    }
+
+    .dock-badge {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--wa-green);
+      box-shadow: 0 0 8px rgba(37, 211, 102, 0.8);
+      border: 1.5px solid var(--glass-dock);
+    }
+
+    .dock-spacer {
+      flex: 1;
+    }
+
+    .dock-user-avatar {
+      position: relative;
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #6366f1, #3b82f6);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.25), var(--specular-inner);
+      cursor: pointer;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      transition: transform 0.2s ease;
+    }
+    .dock-user-avatar:hover {
+      transform: scale(1.08);
+    }
+    .dock-user-avatar::after {
+      content: '';
+      position: absolute;
+      bottom: 0px;
+      right: 0px;
+      width: 10px;
+      height: 10px;
+      background: var(--wa-green);
+      border: 2px solid var(--glass-dock);
+      border-radius: 50%;
+    }
+
+    /* ========================================================
+       2. MAIN SPATIAL COLUMN (WINDOW SLAB + BOTTOM ORNAMENT)
+       ======================================================== */
+    .spatial-main-column {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+      position: relative;
+      height: 100%;
+    }
+
+    /* MAIN FROSTED GLASS WINDOW SLAB */
+    .spatial-glass-slab {
+      flex: 1;
+      background: var(--glass-slab);
+      border: 1px solid var(--specular-border);
+      box-shadow: var(--spatial-shadow), var(--specular-inner-slab);
+      border-radius: 28px;
+      backdrop-filter: var(--backdrop-blur);
+      -webkit-backdrop-filter: var(--backdrop-blur);
+      display: flex;
+      overflow: hidden;
+      position: relative;
+      min-height: 0;
+    }
+
+    /* Window Drag Header */
+    .spatial-drag-region {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 48px;
+      z-index: 50;
+      cursor: grab;
+    }
+
+    /* Window Controls (Traffic Lights) */
+    .window-controls-bar {
+      position: absolute;
+      top: 14px;
+      left: 18px;
+      display: flex;
+      gap: 8px;
+      z-index: 60;
+    }
+    .win-btn {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: none;
+      cursor: pointer;
+      transition: opacity 0.15s ease;
+      opacity: 0.85;
+    }
+    .win-btn:hover { opacity: 1; }
+    .win-btn-close { background: #ff5f56; }
+    .win-btn-min { background: #ffbd2e; }
+    .win-btn-max { background: #27c93f; }
+
+    /* ========================================================
+       INNER SIDEBAR (CHATS LIST)
+       ======================================================== */
+    .spatial-sidebar {
+      width: 340px;
+      border-right: 1px solid var(--specular-border);
+      display: flex;
+      flex-direction: column;
+      background: rgba(255, 255, 255, 0.02);
+      flex-shrink: 0;
+      position: relative;
+    }
+
+    .sidebar-header {
+      padding: 16px 20px 12px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 24px;
+    }
+    .sidebar-title {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.4px;
+    }
+    .sidebar-actions {
+      display: flex;
+      gap: 6px;
+    }
+    .action-icon-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: 1px solid var(--specular-border-subtle);
+      background: var(--glass-card);
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: var(--specular-inner);
+      transition: all 0.18s ease;
+    }
+    .action-icon-btn:hover {
+      background: var(--glass-card-hover);
+      transform: scale(1.05);
+    }
+
+    /* VisionOS Search Capsule */
+    .sidebar-search-zone {
+      padding: 0 16px 10px 16px;
+    }
+    .search-capsule {
+      width: 100%;
+      height: 38px;
+      background: var(--glass-card);
+      border: 1px solid var(--specular-border);
+      border-radius: 20px;
+      box-shadow: var(--specular-inner);
+      display: flex;
+      align-items: center;
+      padding: 0 12px;
+      gap: 10px;
+      transition: all 0.2s ease;
+    }
+    .search-capsule:focus-within {
+      background: var(--glass-card-hover);
+      border-color: var(--wa-green);
+      box-shadow: 0 0 0 2px rgba(37, 211, 102, 0.25), var(--specular-inner);
+    }
+    .search-input {
+      flex: 1;
+      border: none;
+      background: transparent;
+      outline: none;
+      color: var(--text-primary);
+      font-size: 13.5px;
+      font-weight: 500;
+    }
+    .search-input::placeholder {
+      color: var(--text-muted);
+    }
+    .search-shortcut {
+      font-size: 10.5px;
+      font-weight: 600;
+      background: rgba(0, 0, 0, 0.08);
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: var(--text-muted);
+    }
+
+    /* Filter Chips Bar */
+    .sidebar-chips-bar {
+      display: flex;
+      gap: 6px;
+      padding: 0 16px 12px 16px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .sidebar-chips-bar::-webkit-scrollbar { display: none; }
+    .filter-chip {
+      padding: 5px 12px;
+      border-radius: 14px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--glass-card);
+      border: 1px solid var(--specular-border-subtle);
+      color: var(--text-secondary);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.18s ease;
+    }
+    .filter-chip:hover {
+      background: var(--glass-card-hover);
+      color: var(--text-primary);
+    }
+    .filter-chip.active {
+      background: var(--wa-green);
+      color: #ffffff;
+      border-color: transparent;
+      box-shadow: 0 3px 10px rgba(37, 211, 102, 0.35);
+    }
+
+    /* Chats List */
+    .chats-scroll-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 0 10px 14px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .chats-section-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--text-muted);
+      padding: 8px 10px 4px 10px;
+    }
+
+    .chat-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 18px;
+      background: transparent;
+      border: 1px solid transparent;
+      cursor: pointer;
+      position: relative;
+      transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .chat-card:hover {
+      background: var(--glass-card);
+      border-color: var(--specular-border-subtle);
+      transform: translateY(-1px);
+    }
+    .chat-card.active {
+      background: var(--glass-card-hover);
+      border-color: var(--specular-border);
+      box-shadow: var(--specular-inner);
+    }
+
+    .chat-avatar-wrap {
+      position: relative;
+      flex-shrink: 0;
+    }
+    .chat-avatar {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 15px;
+      color: #fff;
+      box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15), var(--specular-inner);
+      object-fit: cover;
+    }
+    .chat-online-badge {
+      position: absolute;
+      bottom: 1px;
+      right: 1px;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--wa-green);
+      border: 2px solid var(--glass-slab);
+    }
+
+    .chat-content {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .chat-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .chat-name {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .chat-time {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-weight: 500;
+      flex-shrink: 0;
+    }
+    .chat-bottom-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .chat-snippet {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .chat-badge-pill {
+      min-width: 18px;
+      height: 18px;
+      padding: 0 6px;
+      border-radius: 10px;
+      background: var(--wa-green);
+      color: #ffffff;
+      font-size: 10.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 6px rgba(37, 211, 102, 0.4);
+      flex-shrink: 0;
+    }
+    .chat-pin-icon {
+      color: var(--text-muted);
+      margin-left: 4px;
+      flex-shrink: 0;
+    }
+
+    /* ========================================================
+       CONVERSATION PANE (MAIN CHAT AREA)
+       ======================================================== */
+    .spatial-conversation {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      min-width: 0;
+    }
+
+    .convo-header {
+      padding: 16px 24px 14px 24px;
+      border-bottom: 1px solid var(--specular-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(255, 255, 255, 0.02);
+      margin-top: 24px;
+    }
+    .convo-contact-info {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      cursor: pointer;
+    }
+    .convo-avatar {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      box-shadow: 0 3px 8px rgba(0,0,0,0.18), var(--specular-inner);
+    }
+    .convo-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .convo-name {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .verified-badge {
+      color: var(--wa-green);
+      display: inline-flex;
+    }
+    .convo-status {
+      font-size: 12px;
+      color: var(--wa-green);
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .convo-status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--wa-green);
+      animation: pulse-dot 1.8s infinite;
+    }
+    @keyframes pulse-dot {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.3); opacity: 0.6; }
+    }
+
+    .convo-actions-cluster {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .convo-pill-btn {
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 18px;
+      background: var(--glass-card);
+      border: 1px solid var(--specular-border);
+      box-shadow: var(--specular-inner);
+      color: var(--text-primary);
+      font-size: 13px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    .convo-pill-btn:hover {
+      background: var(--glass-card-hover);
+      transform: translateY(-1px);
+    }
+
+    /* Message Stream */
+    .message-stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 28px 100px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .e2e-notice-capsule {
+      align-self: center;
+      max-width: 500px;
+      background: var(--glass-card);
+      border: 1px solid var(--specular-border);
+      border-radius: 14px;
+      box-shadow: var(--specular-inner);
+      padding: 8px 16px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      text-align: center;
+      line-height: 1.4;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .date-divider {
+      align-self: center;
+      background: var(--glass-island);
+      border: 1px solid var(--specular-border-subtle);
+      border-radius: 12px;
+      box-shadow: var(--specular-inner);
+      padding: 4px 12px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      margin: 4px 0;
+    }
+
+    /* Message Bubbles */
+    .msg-row {
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      max-width: 68%;
+    }
+    .msg-row.sent {
+      align-self: flex-end;
+      align-items: flex-end;
+    }
+    .msg-row.received {
+      align-self: flex-start;
+      align-items: flex-start;
+    }
+
+    .msg-bubble {
+      position: relative;
+      padding: 10px 14px;
+      border-radius: 20px;
+      font-size: 14px;
+      line-height: 1.45;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08), var(--specular-inner);
+      transition: all 0.15s ease;
+      word-break: break-word;
+    }
+    .msg-row.sent .msg-bubble {
+      background: var(--glass-bubble-out);
+      border: 1px solid var(--glass-bubble-out-border);
+      border-bottom-right-radius: 6px;
+    }
+    .msg-row.received .msg-bubble {
+      background: var(--glass-bubble-in);
+      border: 1px solid var(--specular-border);
+      border-bottom-left-radius: 6px;
+    }
+
+    .msg-sender-name {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--wa-green-dark);
+      margin-bottom: 3px;
+    }
+
+    .msg-footer {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 4px;
+      margin-top: 4px;
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+    .msg-ticks {
+      color: var(--wa-blue-ticks);
+      display: inline-flex;
+    }
+
+    /* Tapback Reactions */
+    .tapback-capsule {
+      position: absolute;
+      bottom: -10px;
+      right: 12px;
+      background: var(--glass-island);
+      border: 1px solid var(--specular-border);
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.15), var(--specular-inner);
+      border-radius: 12px;
+      padding: 2px 7px;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+      z-index: 10;
+      transition: transform 0.18s ease;
+    }
+    .tapback-capsule:hover {
+      transform: scale(1.1);
+    }
+    .msg-row.received .tapback-capsule {
+      right: auto;
+      left: 12px;
+    }
+
+    /* Hover Tapback Picker */
+    .tapback-picker {
+      position: absolute;
+      top: -38px;
+      background: var(--glass-island);
+      border: 1px solid var(--specular-border);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22), var(--specular-inner);
+      border-radius: 20px;
+      padding: 4px 8px;
+      display: flex;
+      gap: 6px;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(6px) scale(0.95);
+      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+      z-index: 30;
+    }
+    .msg-row:hover .tapback-picker {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0) scale(1);
+    }
+    .msg-row.sent .tapback-picker { right: 0; }
+    .msg-row.received .tapback-picker { left: 0; }
+    .picker-emoji-btn {
+      font-size: 18px;
+      background: transparent;
+      border: none;
+      cursor: pointer;
+      border-radius: 50%;
+      padding: 2px;
+      transition: transform 0.15s ease;
+    }
+    .picker-emoji-btn:hover {
+      transform: scale(1.3);
+    }
+
+    /* Interactive Voice Note Card */
+    .voice-note-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 6px 2px;
+      min-width: 250px;
+    }
+    .voice-play-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: var(--wa-green);
+      color: #fff;
+      border: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: 0 4px 10px rgba(37, 211, 102, 0.4), var(--specular-inner);
+      transition: transform 0.18s ease;
+      flex-shrink: 0;
+    }
+    .voice-play-btn:hover {
+      transform: scale(1.08);
+    }
+    .voice-waveform-area {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .waveform-bars {
+      display: flex;
+      align-items: center;
+      gap: 2.5px;
+      height: 24px;
+      cursor: pointer;
+    }
+    .wave-bar {
+      width: 3px;
+      background: rgba(0, 0, 0, 0.25);
+      border-radius: 2px;
+      transition: background 0.15s ease, height 0.15s ease;
+    }
+    [data-spatial-theme="obsidian-dark"] .wave-bar,
+    [data-spatial-theme="midnight-sapphire"] .wave-bar {
+      background: rgba(255, 255, 255, 0.25);
+    }
+    .wave-bar.active {
+      background: var(--wa-green);
+    }
+    .voice-meta-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+    .voice-speed-chip {
+      padding: 1px 5px;
+      border-radius: 6px;
+      background: rgba(0, 0, 0, 0.08);
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    /* Media Message Cards (Photos, Videos, Documents) */
+    .photo-msg-card {
+      border-radius: 14px;
+      overflow: hidden;
+      margin-bottom: 6px;
+      cursor: pointer;
+      position: relative;
+      background: rgba(0, 0, 0, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease;
+      min-width: 180px;
+    }
+    .photo-msg-card:hover {
+      transform: scale(1.015);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+    }
+    .photo-msg-img {
+      display: block;
+      width: 100%;
+      max-width: 320px;
+      max-height: 280px;
+      object-fit: cover;
+      border-radius: 14px;
+    }
+
+    /* Video Message Card */
+    .video-msg-card {
+      border-radius: 14px;
+      overflow: hidden;
+      margin-bottom: 6px;
+      cursor: pointer;
+      position: relative;
+      background: rgba(0, 0, 0, 0.15);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease;
+      min-width: 180px;
+    }
+    .video-msg-card:hover {
+      transform: scale(1.015);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+    }
+    .video-msg-img {
+      display: block;
+      width: 100%;
+      max-width: 320px;
+      max-height: 280px;
+      object-fit: cover;
+      border-radius: 14px;
+    }
+    .video-play-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0, 0, 0, 0.22);
+      transition: background 0.2s ease;
+    }
+    .video-msg-card:hover .video-play-overlay {
+      background: rgba(0, 0, 0, 0.12);
+    }
+    .video-play-badge {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 14px;
+      border-radius: 20px;
+      background: rgba(0, 0, 0, 0.65);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 600;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+      transition: all 0.18s ease;
+    }
+    .video-msg-card:hover .video-play-badge {
+      transform: scale(1.06);
+      background: rgba(37, 211, 102, 0.9);
+      color: #ffffff;
+    }
+
+    /* Document Message Card */
+    .doc-msg-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: rgba(0, 0, 0, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      cursor: pointer;
+      transition: background 0.18s ease;
+      min-width: 180px;
+    }
+    .doc-msg-card:hover {
+      background: rgba(0, 0, 0, 0.14);
+    }
+    .doc-icon-wrap {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: rgba(37, 211, 102, 0.18);
+      color: var(--wa-green);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .doc-info {
+      min-width: 0;
+      flex: 1;
+    }
+    .doc-title {
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .doc-size {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    /* Media Caption Text */
+    .media-caption-text {
+      margin-top: 6px;
+      font-size: 13.5px;
+      line-height: 1.4;
+      color: var(--text-primary);
+    }
+
+    /* Media Placeholder Fallback Card */
+    .media-placeholder-card {
+      min-height: 90px;
+      padding: 16px;
+      background: rgba(0, 0, 0, 0.1);
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: var(--text-secondary);
+      font-size: 13px;
+    }
+
+    /* Lightbox Modal */
+    .lightbox-container {
+      max-width: 90vw;
+      max-height: 88vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      background: var(--glass-island);
+      border: 1px solid var(--specular-border);
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5), var(--specular-inner);
+      border-radius: 28px;
+      backdrop-filter: var(--backdrop-blur);
+      -webkit-backdrop-filter: var(--backdrop-blur);
+      padding: 24px;
+    }
+    .lightbox-media-img {
+      max-width: 78vw;
+      max-height: 66vh;
+      object-fit: contain;
+      border-radius: 16px;
+      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3);
+    }
+    .lightbox-caption {
+      margin-top: 14px;
+      font-size: 14px;
+      color: var(--text-primary);
+      text-align: center;
+      max-width: 600px;
+    }
+    .lightbox-actions {
+      display: flex;
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .lightbox-action-btn {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid var(--specular-border);
+      border-radius: 18px;
+      color: var(--text-primary);
+      padding: 6px 14px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    .lightbox-action-btn:hover {
+      background: rgba(255, 255, 255, 0.22);
+      transform: scale(1.03);
+    }
+
+    /* ========================================================
+       FLOATING BOTTOM COMPOSER BAR
+       ======================================================== */
+    .convo-floating-composer {
+      position: absolute;
+      bottom: 20px;
+      left: 24px;
+      right: 24px;
+      background: var(--glass-island);
+      border: 1px solid var(--specular-border);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22), var(--specular-inner);
+      border-radius: 28px;
+      backdrop-filter: var(--backdrop-blur);
+      -webkit-backdrop-filter: var(--backdrop-blur);
+      padding: 6px 10px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      z-index: 40;
+    }
+
+    .composer-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    .composer-btn:hover {
+      background: var(--glass-card-hover);
+      color: var(--text-primary);
+      transform: scale(1.08);
+    }
+
+    .composer-input {
+      flex: 1;
+      border: none;
+      background: transparent;
+      outline: none;
+      color: var(--text-primary);
+      font-size: 14.5px;
+      font-family: inherit;
+      padding: 8px 4px;
+      resize: none;
+      max-height: 90px;
+    }
+    .composer-input::placeholder {
+      color: var(--text-muted);
+    }
+
+    .composer-mic-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: var(--glass-card);
+      border: 1px solid var(--specular-border);
+      color: var(--text-primary);
+      box-shadow: var(--specular-inner);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .composer-mic-btn:hover {
+      background: var(--glass-card-hover);
+      transform: scale(1.08);
+    }
+    .composer-mic-btn.recording {
+      background: var(--accent-red);
+      color: #ffffff;
+      animation: mic-pulse 1.2s infinite;
+    }
+    @keyframes mic-pulse {
+      0%, 100% { transform: scale(1); box-shadow: 0 0 14px rgba(255, 59, 48, 0.6); }
+      50% { transform: scale(1.12); box-shadow: 0 0 24px rgba(255, 59, 48, 0.85); }
+    }
+
+    .composer-send-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: var(--wa-green);
+      border: none;
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: 0 4px 12px rgba(37, 211, 102, 0.4), var(--specular-inner);
+      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .composer-send-btn:hover {
+      transform: scale(1.08);
+    }
+
+    /* Live Recording Strip */
+    .recording-strip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: var(--glass-island);
+      border-radius: 28px;
+      display: flex;
+      align-items: center;
+      padding: 0 16px;
+      gap: 14px;
+      z-index: 45;
+    }
+    .record-pulsing-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent-red);
+      animation: pulse-dot 1s infinite;
+    }
+    .record-timer {
+      font-size: 14px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent-red);
+      min-width: 44px;
+    }
+    .record-live-visualizer {
+      flex: 1;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .live-vis-bar {
+      flex: 1;
+      height: 4px;
+      background: var(--wa-green);
+      border-radius: 2px;
+      transition: height 0.08s ease;
+    }
+    .record-cancel-btn {
+      color: var(--accent-red);
+      font-size: 13px;
+      font-weight: 600;
+      background: transparent;
+      border: none;
+      cursor: pointer;
+      padding: 6px 10px;
+      border-radius: 12px;
+    }
+    .record-cancel-btn:hover {
+      background: rgba(255, 59, 48, 0.12);
+    }
+
+    /* ========================================================
+       3. DETACHED FLOATING BOTTOM ORNAMENT (VISIONOS PLAYER PILL)
+       ======================================================== */
+    .spatial-bottom-capsule {
+      height: 52px;
+      align-self: center;
+      width: fit-content;
+      min-width: 440px;
+      max-width: 780px;
+      background: var(--glass-island);
+      border: 1px solid var(--specular-border);
+      box-shadow: var(--island-shadow), var(--specular-inner);
+      border-radius: 30px;
+      backdrop-filter: var(--backdrop-blur);
+      -webkit-backdrop-filter: var(--backdrop-blur);
+      display: flex;
+      align-items: center;
+      padding: 0 18px;
+      gap: 16px;
+      z-index: 25;
+      transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .bottom-capsule-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      background: rgba(37, 211, 102, 0.2);
+      color: var(--wa-green);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .bottom-capsule-info {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .bottom-capsule-title {
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--text-primary);
+    }
+    .bottom-capsule-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .bottom-capsule-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .bottom-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      background: var(--glass-card);
+      border: 1px solid var(--specular-border-subtle);
+      box-shadow: var(--specular-inner);
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .bottom-btn:hover {
+      background: var(--glass-card-hover);
+      transform: scale(1.08);
+    }
+
+    /* Window Bottom Grab Bar */
+    .vision-bottom-grab {
+      width: 140px;
+      height: 5px;
+      background: rgba(0, 0, 0, 0.28);
+      border-radius: 3px;
+      align-self: center;
+      cursor: grab;
+      margin-top: -6px;
+      transition: background 0.2s ease;
+    }
+    [data-spatial-theme="obsidian-dark"] .vision-bottom-grab,
+    [data-spatial-theme="midnight-sapphire"] .vision-bottom-grab {
+      background: rgba(255, 255, 255, 0.35);
+    }
+    .vision-bottom-grab:hover {
+      background: var(--wa-green);
+    }
+
+    /* Modals (New Chat & Profile Editor) */
+    .spatial-modal-overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      z-index: 100;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+    .spatial-modal-overlay.active {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .spatial-modal-card {
+      width: 480px;
+      background: var(--glass-island);
+      border: 1px solid var(--specular-border);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35), var(--specular-inner);
+      border-radius: 30px;
+      padding: 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      position: relative;
+    }
+    .modal-close-btn {
+      position: absolute;
+      top: 18px;
+      right: 18px;
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border: 1px solid var(--specular-border);
+      background: var(--glass-card);
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .modal-input {
+      width: 100%;
+      height: 42px;
+      background: var(--glass-card);
+      border: 1px solid var(--specular-border);
+      border-radius: 14px;
+      padding: 0 14px;
+      color: var(--text-primary);
+      font-size: 14px;
+      outline: none;
+    }
+    .modal-input:focus {
+      border-color: var(--wa-green);
+      box-shadow: 0 0 0 2px rgba(37, 211, 102, 0.25);
+    }
+    .modal-submit-btn {
+      padding: 12px 20px;
+      border-radius: 16px;
+      background: var(--wa-green);
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      border: none;
+      cursor: pointer;
+      box-shadow: 0 4px 14px rgba(37, 211, 102, 0.4);
+      transition: transform 0.18s ease;
+    }
+    .modal-submit-btn:hover {
+      transform: scale(1.02);
+    }
+
+    /* Popovers */
+    .spatial-popover {
+      position: absolute;
+      bottom: 74px;
+      background: var(--glass-island);
+      border: 1px solid var(--specular-border);
+      box-shadow: 0 16px 40px rgba(0,0,0,0.25), var(--specular-inner);
+      border-radius: 20px;
+      backdrop-filter: var(--backdrop-blur);
+      -webkit-backdrop-filter: var(--backdrop-blur);
+      padding: 10px;
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      z-index: 70;
+    }
+    .spatial-popover.active {
+      display: flex;
+    }
+    .popover-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 14px;
+      border-radius: 12px;
+      color: var(--text-primary);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .popover-item:hover {
+      background: var(--glass-card-hover);
+    }
+    .popover-item-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Ambient Backdrop -->
+  <div class="spatial-backdrop"></div>
+
+  <!-- Hidden File Input for Real Photos & Documents -->
+  <input type="file" id="real-file-picker" style="display: none;" />
+
+  <!-- Master Workspace -->
+  <div class="spatial-workspace">
+
+    <!-- 1. LEFT DETACHED FLOATING ORNAMENT (VERTICAL PILL DOCK) -->
+    <aside class="spatial-dock" id="spatial-dock">
+      <!-- WhatsApp Brand Mark -->
+      <div class="dock-brand" id="btn-brand" title="Lotus Chat — WhatsApp">
+        <svg viewBox="0 0 24 24">
+          <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91C2.13 13.66 2.59 15.36 3.45 16.86L2.05 22L7.3 20.62C8.75 21.41 10.38 21.83 12.04 21.83C17.5 21.83 21.95 17.38 21.95 11.92C21.95 9.27 20.92 6.78 19.05 4.91C17.18 3.03 14.69 2 12.04 2M12.05 3.67C14.25 3.67 16.31 4.53 17.87 6.09C19.42 7.65 20.28 9.72 20.28 11.92C20.28 16.46 16.58 20.15 12.04 20.15C10.56 20.15 9.11 19.76 7.85 19L7.55 18.83L4.43 19.65L5.26 16.61L5.06 16.29C4.24 15 3.8 13.47 3.8 11.91C3.81 7.37 7.5 3.67 12.05 3.67Z"/>
+        </svg>
+      </div>
+
+      <div class="dock-divider"></div>
+
+      <!-- Tab: Chats -->
+      <button class="dock-btn active" id="tab-chats" title="Chats">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+        </svg>
+        <span class="dock-badge" id="dock-unread-badge" style="display: none;"></span>
+      </button>
+
+      <!-- Tab: Groups & Communities -->
+      <button class="dock-btn" id="tab-groups" title="Groups">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+          <circle cx="9" cy="7" r="4"></circle>
+          <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+          <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+        </svg>
+      </button>
+
+      <!-- Tab: Status / Stories -->
+      <button class="dock-btn" id="tab-status" title="Status Updates">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"></circle>
+          <circle cx="12" cy="12" r="4"></circle>
+          <line x1="12" y1="2" x2="12" y2="4"></line>
+          <line x1="12" y1="20" x2="12" y2="22"></line>
+        </svg>
+      </button>
+
+      <!-- Tab: Calls -->
+      <button class="dock-btn" id="tab-calls" title="Voice & Video Calls">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path>
+        </svg>
+      </button>
+
+      <!-- Tab: Starred -->
+      <button class="dock-btn" id="tab-starred" title="Starred Messages">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+        </svg>
+      </button>
+
+      <div class="dock-divider"></div>
+
+      <!-- Action: Cycle VisionOS Theme -->
+      <button class="dock-btn" id="btn-theme-switcher" title="Toggle Theme (Warm Frosted Glass / Obsidian Dark / Pure Light / Sapphire)">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="5"></circle>
+          <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"></path>
+        </svg>
+      </button>
+
+      <!-- Action: Add New Contact / Chat -->
+      <button class="dock-btn" id="btn-dock-new-chat" title="Add New Contact">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+        </svg>
+      </button>
+
+      <!-- Action: OpenHoy Menu Bar Dropdown Chat Panel -->
+      <button class="dock-btn" id="btn-toggle-openhoy" title="OpenHoy Menu Bar Quick Chat">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+          <line x1="8" y1="21" x2="16" y2="21"></line>
+          <line x1="12" y1="17" x2="12" y2="21"></line>
+        </svg>
+      </button>
+
+      <div class="dock-spacer"></div>
+
+      <!-- Customizable User Profile Avatar -->
+      <div class="dock-user-avatar" id="btn-user-profile" title="Edit Your Profile">
+        ME
+      </div>
+    </aside>
+
+    <!-- 2. MAIN SPATIAL COLUMN (WINDOW SLAB + DETACHED BOTTOM CAPSULE) -->
+    <div class="spatial-main-column">
+
+      <!-- Window Drag Region -->
+      <div class="spatial-drag-region" id="spatial-drag-region"></div>
+
+      <!-- Window Control Buttons (macOS Traffic Light style) -->
+      <div class="window-controls-bar">
+        <button class="win-btn win-btn-close" id="btn-win-close" title="Close Window"></button>
+        <button class="win-btn win-btn-min" id="btn-win-min" title="Minimize Window"></button>
+        <button class="win-btn win-btn-max" id="btn-win-max" title="Zoom Window"></button>
+      </div>
+
+      <!-- MAIN FROSTED GLASS WINDOW SLAB -->
+      <main class="spatial-glass-slab">
+
+        <!-- INNER SIDEBAR (CONVERSATIONS LIST) -->
+        <aside class="spatial-sidebar">
+          <div class="sidebar-header">
+            <h1 class="sidebar-title">Chats</h1>
+            <div class="sidebar-actions">
+              <button class="action-icon-btn" id="btn-new-chat" title="Create New Chat">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+              </button>
+              <button class="action-icon-btn" id="btn-filter-chats" title="Filter Unread">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+                </svg>
+              </button>
+              <button class="action-icon-btn" id="btn-more-options" title="More Options">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+                  <circle cx="12" cy="12" r="1"></circle>
+                  <circle cx="19" cy="12" r="1"></circle>
+                  <circle cx="5" cy="12" r="1"></circle>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- VisionOS Search Capsule -->
+          <div class="sidebar-search-zone">
+            <div class="search-capsule">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.2" stroke-linecap="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <input type="text" class="search-input" id="search-input" placeholder="Search chats or messages..." autocomplete="off">
+              <span class="search-shortcut">⌘K</span>
+            </div>
+          </div>
+
+          <!-- Filter Chips Bar -->
+          <div class="sidebar-chips-bar">
+            <div class="filter-chip active" data-filter="all">All</div>
+            <div class="filter-chip" data-filter="unread">Unread</div>
+            <div class="filter-chip" data-filter="favorites">Favorites</div>
+            <div class="filter-chip" data-filter="groups">Groups</div>
+            <div class="filter-chip" data-filter="direct">Direct</div>
+          </div>
+
+          <!-- Scrollable Chat Cards List -->
+          <div class="chats-scroll-list" id="chats-list">
+            <!-- Dynamically populated from Persistent Store -->
+          </div>
+        </aside>
+
+        <!-- MAIN CONVERSATION PANE -->
+        <section class="spatial-conversation" id="conversation-pane">
+          <!-- Convo Header -->
+          <div class="convo-header">
+            <div class="convo-contact-info" id="convo-contact-header">
+              <div class="convo-avatar" id="active-chat-avatar" style="background: linear-gradient(135deg, #10b981, #059669);">
+                --
+              </div>
+              <div class="convo-meta">
+                <div class="convo-name" id="active-chat-name">
+                  Loading Conversation...
+                </div>
+                <div class="convo-status" id="active-chat-status">
+                  <span class="convo-status-dot"></span>
+                  online • end-to-end encrypted
+                </div>
+              </div>
+            </div>
+
+            <!-- Header Action Pills -->
+            <div class="convo-actions-cluster">
+              <button class="convo-pill-btn" id="btn-audio-call" title="Start Audio Call">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path>
+                </svg>
+                Call
+              </button>
+              <button class="convo-pill-btn" id="btn-video-call" title="Start Video Call">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <polygon points="23 7 16 12 23 17 23 7"></polygon>
+                  <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
+                </svg>
+                Video
+              </button>
+              <button class="action-icon-btn" id="btn-delete-chat" title="Delete This Chat">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Message Stream -->
+          <div class="message-stream" id="message-stream">
+            <!-- End to End notice -->
+            <div class="e2e-notice-capsule">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+              </svg>
+              Messages and calls are end-to-end encrypted. No one outside of this chat can read or listen to them.
+            </div>
+
+            <div class="date-divider">Today</div>
+
+            <!-- Dynamic Messages -->
+          </div>
+
+          <!-- Floating Bottom Composer -->
+          <div class="convo-floating-composer" id="composer-bar">
+            <!-- Attachment Button -->
+            <button class="composer-btn" id="btn-attachment" title="Attach Photos or Files">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                <line x1="12" y1="5" x2="12" y2="19"></line>
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+              </svg>
+            </button>
+
+            <!-- Emoji Button -->
+            <button class="composer-btn" id="btn-emoji" title="Insert Emoji">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <path d="M8 14s1.5 2 4 2 4-2 4-2"></path>
+                <line x1="9" y1="9" x2="9.01" y2="9"></line>
+                <line x1="15" y1="9" x2="15.01" y2="9"></line>
+              </svg>
+            </button>
+
+            <!-- Text Input -->
+            <textarea class="composer-input" id="composer-input" rows="1" placeholder="Type a message or press mic to record voice note..."></textarea>
+
+            <!-- Live Voice Note Mic Button -->
+            <button class="composer-mic-btn" id="btn-mic" title="Click to record real voice note">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                <line x1="12" y1="19" x2="12" y2="23"></line>
+                <line x1="8" y1="23" x2="16" y2="23"></line>
+              </svg>
+            </button>
+
+            <!-- Send Button -->
+            <button class="composer-send-btn" id="btn-send" title="Send Message (Enter)">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="22" y1="2" x2="11" y2="13"></line>
+                <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+              </svg>
+            </button>
+
+            <!-- Live Real Voice Note Recorder Strip -->
+            <div class="recording-strip" id="recording-strip" style="display: none;">
+              <div class="record-pulsing-dot"></div>
+              <div class="record-timer" id="record-timer">0:00</div>
+              <div class="record-live-visualizer" id="record-visualizer">
+                <!-- Live frequency bars animated by real microphone analyser -->
+              </div>
+              <button class="record-cancel-btn" id="btn-cancel-record">Cancel</button>
+              <button class="composer-send-btn" id="btn-send-voice" title="Send Voice Note">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                  <line x1="22" y1="2" x2="11" y2="13"></line>
+                  <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+                </svg>
+              </button>
+            </div>
+
+            <!-- Attachment Popover -->
+            <div class="spatial-popover" id="attachment-popover">
+              <div class="popover-item" id="opt-attach-photo">
+                <div class="popover-item-icon" style="background: #a855f7;">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                </div>
+                Photos & Images
+              </div>
+              <div class="popover-item" id="opt-attach-doc">
+                <div class="popover-item-icon" style="background: #3b82f6;">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                </div>
+                Documents & Files
+              </div>
+            </div>
+
+            <!-- Emoji Popover -->
+            <div class="spatial-popover" id="emoji-popover" style="width: 280px; flex-direction: row; flex-wrap: wrap; gap: 8px; justify-content: center;">
+              <span class="picker-emoji-btn" data-emoji="❤️">❤️</span>
+              <span class="picker-emoji-btn" data-emoji="👍">👍</span>
+              <span class="picker-emoji-btn" data-emoji="🔥">🔥</span>
+              <span class="picker-emoji-btn" data-emoji="😂">😂</span>
+              <span class="picker-emoji-btn" data-emoji="🙌">🙌</span>
+              <span class="picker-emoji-btn" data-emoji="✨">✨</span>
+              <span class="picker-emoji-btn" data-emoji="🚀">🚀</span>
+              <span class="picker-emoji-btn" data-emoji="🎧">🎧</span>
+              <span class="picker-emoji-btn" data-emoji="👏">👏</span>
+              <span class="picker-emoji-btn" data-emoji="💡">💡</span>
+              <span class="picker-emoji-btn" data-emoji="🎉">🎉</span>
+              <span class="picker-emoji-btn" data-emoji="⚡">⚡</span>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- 3. DETACHED FLOATING BOTTOM ORNAMENT (SIGNATURE VISIONOS PLAYER PILL) -->
+      <footer class="spatial-bottom-capsule" id="spatial-bottom-capsule">
+        <div class="bottom-capsule-icon" id="bottom-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+        </div>
+        <div class="bottom-capsule-info">
+          <div class="bottom-capsule-title" id="bottom-title">Lotus Chat — Dynamic Spatial Client</div>
+          <div class="bottom-capsule-sub" id="bottom-sub">End-to-End Encrypted • Real Microphone Audio Active • 120Hz ProMotion</div>
+        </div>
+        <div class="bottom-capsule-controls" id="bottom-controls">
+          <button class="bottom-btn" id="btn-relink-wa" title="Re-link WhatsApp / Scan QR Fresh">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+            </svg>
+          </button>
+          <button class="bottom-btn" id="btn-bottom-info" title="Storage Stats">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="16" x2="12" y2="12"></line>
+              <line x1="12" y1="8" x2="12.01" y2="8"></line>
+            </svg>
+          </button>
+        </div>
+      </footer>
+
+      <!-- Window Bottom Grab Bar -->
+      <div class="vision-bottom-grab" id="vision-bottom-grab" title="Drag Window"></div>
+
+    </div>
+  </div>
+
+  <!-- MODAL: WHATSAPP QR CODE PAIRING -->
+  <div class="spatial-modal-overlay" id="modal-qr-pair">
+    <div class="spatial-modal-card" style="text-align: center; max-width: 440px;">
+      <button class="modal-close-btn" id="btn-close-qr">✕</button>
+      <div style="display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 6px;">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="#25D366">
+          <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91C2.13 13.66 2.59 15.36 3.45 16.86L2.05 22L7.3 20.62C8.75 21.41 10.38 21.83 12.04 21.83C17.5 21.83 21.95 17.38 21.95 11.92C21.95 9.27 20.92 6.78 19.05 4.91C17.18 3.03 14.69 2 12.04 2M12.05 3.67C14.25 3.67 16.31 4.53 17.87 6.09C19.42 7.65 20.28 9.72 20.28 11.92C20.28 16.46 16.58 20.15 12.04 20.15C10.56 20.15 9.11 19.76 7.85 19L7.55 18.83L4.43 19.65L5.26 16.61L5.06 16.29C4.24 15 3.8 13.47 3.8 11.91C3.81 7.37 7.5 3.67 12.05 3.67Z"/>
+        </svg>
+        <h2 style="font-size: 20px; font-weight: 700;">Link Official WhatsApp</h2>
+      </div>
+      <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 16px;">
+        Scan this QR code with WhatsApp on your phone to link your account.
+      </p>
+
+      <div id="qr-code-display" style="background: #ffffff; padding: 14px; border-radius: 16px; display: inline-block; box-shadow: 0 8px 24px rgba(0,0,0,0.2);">
+        <div style="width: 240px; height: 240px; display: flex; align-items: center; justify-content: center; color: #666; font-size: 13px;">
+          Waiting for WhatsApp QR code...
+        </div>
+      </div>
+
+      <div style="margin-top: 18px; text-align: left; font-size: 12.5px; color: var(--text-secondary); line-height: 1.6; background: rgba(0,0,0,0.06); padding: 12px 16px; border-radius: 12px;">
+        1. Open <strong>WhatsApp</strong> on your phone<br>
+        2. Tap <strong>Settings</strong> > <strong>Linked Devices</strong><br>
+        3. Tap <strong>Link a Device</strong> and point your camera here
+      </div>
+      <div id="qr-pair-status" style="margin-top: 12px; font-size: 13px; color: #25D366; font-weight: 600;"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD NEW CONTACT / CHAT -->
+  <div class="spatial-modal-overlay" id="modal-new-chat">
+    <div class="spatial-modal-card">
+      <button class="modal-close-btn" id="btn-close-new-chat">✕</button>
+      <h2 style="font-size: 20px; font-weight: 700;">Start New Conversation</h2>
+      <p style="font-size: 13px; color: var(--text-muted);">Add any contact name and start chatting dynamically.</p>
+      
+      <input type="text" class="modal-input" id="new-contact-name" placeholder="Contact or Group Name (e.g. Alex, Mom, Work Team)" />
+      <input type="text" class="modal-input" id="new-contact-snippet" placeholder="First message / note (optional)" />
+      
+      <div style="display: flex; gap: 8px;">
+        <button class="filter-chip active" id="chip-type-direct">Direct Chat</button>
+        <button class="filter-chip" id="chip-type-group">Group Chat</button>
+      </div>
+
+      <button class="modal-submit-btn" id="btn-submit-new-chat">Create Conversation</button>
+    </div>
+  </div>
+
+  <!-- MODAL: USER PROFILE EDITOR -->
+  <div class="spatial-modal-overlay" id="modal-profile">
+    <div class="spatial-modal-card">
+      <button class="modal-close-btn" id="btn-close-profile">✕</button>
+      <h2 style="font-size: 20px; font-weight: 700;">Your Profile & Settings</h2>
+      <p style="font-size: 13px; color: var(--text-muted);">Customize your profile and appearance. Everything is saved dynamically.</p>
+      
+      <label style="font-size: 12px; font-weight: 600; color: var(--text-muted);">Your Display Name</label>
+      <input type="text" class="modal-input" id="profile-name-input" placeholder="Your Name" />
+      
+      <label style="font-size: 12px; font-weight: 600; color: var(--text-muted);">Your Initials (for avatar)</label>
+      <input type="text" class="modal-input" id="profile-initials-input" placeholder="ME" maxlength="3" />
+
+      <div style="display: flex; gap: 10px; margin-top: 6px;">
+        <button class="modal-submit-btn" id="btn-save-profile" style="flex: 1;">Save Profile</button>
+        <button class="filter-chip" id="btn-clear-all-data" style="color: var(--accent-red); border-color: rgba(255, 59, 48, 0.3);">Reset Chats</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SPATIAL MEDIA LIGHTBOX VIEWER -->
+  <div class="spatial-modal-overlay" id="modal-lightbox" onclick="closeMediaLightbox(event)">
+    <div class="lightbox-container" onclick="event.stopPropagation()">
+      <button class="modal-close-btn" id="btn-close-lightbox" onclick="closeMediaLightbox()">✕</button>
+      <div id="lightbox-media-wrapper"></div>
+      <div class="lightbox-caption" id="lightbox-caption"></div>
+      <div class="lightbox-actions">
+        <button class="lightbox-action-btn" id="btn-lightbox-download" onclick="downloadLightboxMedia()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Save Media
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DYNAMIC DATA STORE, REAL MICROPHONE RECORDER, AND EVENT LOGIC -->
+  <script>
+    // ========================================================
+    // 1. DYNAMIC PERSISTENT STORE (Zero hardcoded lock-in)
+    // ========================================================
+    const STORAGE_KEY_CHATS = 'lotus_chat_conversations_v3';
+    const STORAGE_KEY_PROFILE = 'lotus_chat_user_profile_v3';
+    const STORAGE_KEY_THEME = 'lotus_chat_theme_v3';
+
+    const DEFAULT_CHATS = [];
+
+    const DEFAULT_PROFILE = {
+      name: "WhatsApp User",
+      initials: "WA"
+    };
+
+    let userProfile = DEFAULT_PROFILE;
+    let chatsStore = [];
+    let currentChatId = null;
+
+    function loadPersistedData() {
+      try {
+        const savedProfile = localStorage.getItem(STORAGE_KEY_PROFILE);
+        if (savedProfile) {
+          userProfile = JSON.parse(savedProfile);
+        }
+        const savedChats = localStorage.getItem(STORAGE_KEY_CHATS);
+        if (savedChats) {
+          chatsStore = JSON.parse(savedChats);
+        } else {
+          chatsStore = [];
+        }
+      } catch (e) {
+        console.error("Error loading localStorage", e);
+        chatsStore = [];
+      }
+
+      if (chatsStore.length > 0) {
+        currentChatId = chatsStore[0].id;
+      }
+      updateProfileUI();
+    }
+
+    function savePersistedData() {
+      try {
+        localStorage.setItem(STORAGE_KEY_CHATS, JSON.stringify(chatsStore));
+        localStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify(userProfile));
+      } catch (e) {
+        console.error("Error saving to localStorage", e);
+      }
+    }
+
+    function updateProfileUI() {
+      const avatarBtn = document.getElementById('btn-user-profile');
+      avatarBtn.textContent = userProfile.initials || 'ME';
+      avatarBtn.title = `${userProfile.name} (Online)`;
+    }
+
+    // ========================================================
+    // 2. REAL MICROPHONE & WEB AUDIO ENGINE
+    // ========================================================
+    class RealAudioEngine {
+      constructor() {
+        this.ctx = null;
+        this.mediaRecorder = null;
+        this.recordedChunks = [];
+        this.audioStream = null;
+        this.analyser = null;
+        this.activePlaybackAudio = null;
+      }
+
+      initCtx() {
+        if (!this.ctx) {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          this.ctx = new AudioContext();
+        }
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      }
+
+      playTone(freq, type = 'sine', duration = 0.15) {
+        this.initCtx();
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now);
+        gain.gain.setValueAtTime(0.15, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + duration);
+      }
+
+      async startMicrophoneRecording(onVisualizerFrame) {
+        this.initCtx();
+        this.recordedChunks = [];
+        try {
+          this.audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const source = this.ctx.createMediaStreamSource(this.audioStream);
+          this.analyser = this.ctx.createAnalyser();
+          this.analyser.fftSize = 64;
+          source.connect(this.analyser);
+
+          const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
+          this.mediaRecorder = new MediaRecorder(this.audioStream, { mimeType });
+
+          this.mediaRecorder.ondataavailable = (e) => {
+            if (e.data.size > 0) this.recordedChunks.push(e.data);
+          };
+
+          this.mediaRecorder.start(100);
+
+          const dataArray = new Uint8Array(this.analyser.frequencyBinCount);
+          const updateVis = () => {
+            if (!this.mediaRecorder || this.mediaRecorder.state !== 'recording') return;
+            this.analyser.getByteFrequencyData(dataArray);
+            onVisualizerFrame(dataArray);
+            requestAnimationFrame(updateVis);
+          };
+          updateVis();
+          return true;
+        } catch (err) {
+          console.warn("Microphone permission denied or unavailable, using simulated waveform:", err);
+          return false;
+        }
+      }
+
+      stopMicrophoneRecording() {
+        return new Promise((resolve) => {
+          if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+            this.mediaRecorder.onstop = () => {
+              const blob = new Blob(this.recordedChunks, { type: 'audio/webm' });
+              const audioUrl = URL.createObjectURL(blob);
+              if (this.audioStream) {
+                this.audioStream.getTracks().forEach(t => t.stop());
+                this.audioStream = null;
+              }
+              resolve(audioUrl);
+            };
+            this.mediaRecorder.stop();
+          } else {
+            resolve(null);
+          }
+        });
+      }
+
+      cancelMicrophoneRecording() {
+        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+          this.mediaRecorder.stop();
+        }
+        if (this.audioStream) {
+          this.audioStream.getTracks().forEach(t => t.stop());
+          this.audioStream = null;
+        }
+        this.recordedChunks = [];
+      }
+
+      playAudioUrl(url, onProgress, onFinish) {
+        if (this.activePlaybackAudio) {
+          this.activePlaybackAudio.pause();
+          this.activePlaybackAudio = null;
+        }
+
+        const audio = new Audio(url);
+        this.activePlaybackAudio = audio;
+
+        audio.ontimeupdate = () => {
+          const progress = audio.duration ? audio.currentTime / audio.duration : 0;
+          onProgress(progress, audio.currentTime, audio.duration || 0);
+        };
+
+        audio.onended = () => {
+          this.activePlaybackAudio = null;
+          onFinish();
+        };
+
+        audio.play().catch(e => {
+          console.warn("Audio play blocked, fallback:", e);
+          onFinish();
+        });
+
+        return () => {
+          audio.pause();
+          this.activePlaybackAudio = null;
+        };
+      }
+    }
+
+    const audioEngine = new RealAudioEngine();
+
+    // ========================================================
+    // 3. UI RENDERING LOGIC
+    // ========================================================
+    let currentFilter = 'all';
+
+    function updateFilterChipsUI() {
+      const unreadCount = chatsStore.reduce((sum, c) => sum + (c.unread || 0), 0);
+      const groupsCount = chatsStore.filter(c => c.isGroup).length;
+      const favCount = chatsStore.filter(c => c.pinned).length;
+
+      const chipUnread = document.querySelector('.filter-chip[data-filter="unread"]');
+      if (chipUnread) {
+        chipUnread.textContent = unreadCount > 0 ? `Unread (${unreadCount})` : 'Unread';
+      }
+      const chipGroups = document.querySelector('.filter-chip[data-filter="groups"]');
+      if (chipGroups) {
+        chipGroups.textContent = groupsCount > 0 ? `Groups (${groupsCount})` : 'Groups';
+      }
+      const chipFav = document.querySelector('.filter-chip[data-filter="favorites"]');
+      if (chipFav) {
+        chipFav.textContent = favCount > 0 ? `Favorites (${favCount})` : 'Favorites';
+      }
+    }
+
+    function renderChatsList(filter = currentFilter, searchQuery = '') {
+      currentFilter = filter;
+      updateFilterChipsUI();
+      const container = document.getElementById('chats-list');
+      container.innerHTML = '';
+
+      let list = chatsStore;
+      if (filter === 'unread') {
+        list = list.filter(c => c.unread > 0);
+      } else if (filter === 'groups') {
+        list = list.filter(c => c.isGroup);
+      } else if (filter === 'direct') {
+        list = list.filter(c => !c.isGroup);
+      } else if (filter === 'favorites') {
+        list = list.filter(c => c.pinned);
+      }
+
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        list = list.filter(c =>
+          c.name.toLowerCase().includes(q) ||
+          c.lastSnippet.toLowerCase().includes(q) ||
+          c.messages.some(m => m.text && m.text.toLowerCase().includes(q))
+        );
+      }
+
+      if (list.length === 0) {
+        container.innerHTML = `
+          <div style="padding: 24px 16px; text-align: center; color: var(--text-muted); font-size: 13px;">
+            No conversations found.<br>Click <strong>+</strong> to start a new chat!
+          </div>
+        `;
+        return;
+      }
+
+      const pinned = list.filter(c => c.pinned);
+      const others = list.filter(c => !c.pinned);
+
+      if (pinned.length > 0) {
+        const pLabel = document.createElement('div');
+        pLabel.className = 'chats-section-label';
+        pLabel.textContent = 'Pinned';
+        container.appendChild(pLabel);
+        pinned.forEach(chat => container.appendChild(createChatCard(chat)));
+      }
+
+      if (others.length > 0) {
+        const oLabel = document.createElement('div');
+        oLabel.className = 'chats-section-label';
+        oLabel.textContent = 'All Chats';
+        container.appendChild(oLabel);
+        others.forEach(chat => container.appendChild(createChatCard(chat)));
+      }
+    }
+
+    function createChatCard(chat) {
+      const card = document.createElement('div');
+      card.className = `chat-card ${chat.id === currentChatId ? 'active' : ''}`;
+      card.onclick = () => selectChat(chat.id);
+
+      card.innerHTML = `
+        <div class="chat-avatar-wrap">
+          <div class="chat-avatar" style="background: ${chat.avatarBg};">${chat.avatarInitials}</div>
+          ${chat.online ? '<span class="chat-online-badge"></span>' : ''}
+        </div>
+        <div class="chat-content">
+          <div class="chat-top-row">
+            <span class="chat-name">${escapeHtml(chat.name)}</span>
+            <span class="chat-time">${chat.time || ''}</span>
+          </div>
+          <div class="chat-bottom-row">
+            <span class="chat-snippet">${escapeHtml(chat.lastSnippet || '')}</span>
+            ${chat.unread > 0 ? `<span class="chat-badge-pill">${chat.unread}</span>` : ''}
+            ${chat.pinned ? `<svg class="chat-pin-icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5v6l1 1 1-1v-6h5v-2l-2-2z"/></svg>` : ''}
+          </div>
+        </div>
+      `;
+      return card;
+    }
+
+    function selectChat(chatId) {
+      currentChatId = chatId;
+      const chat = chatsStore.find(c => c.id === chatId);
+      if (!chat) return;
+
+      chat.unread = 0;
+      savePersistedData();
+      renderChatsList();
+
+      document.getElementById('active-chat-avatar').textContent = chat.avatarInitials;
+      document.getElementById('active-chat-avatar').style.background = chat.avatarBg;
+      document.getElementById('active-chat-name').innerHTML = `
+        ${escapeHtml(chat.name)}
+        ${chat.verified ? '<span class="verified-badge"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg></span>' : ''}
+      `;
+      document.getElementById('active-chat-status').innerHTML = chat.online
+        ? '<span class="convo-status-dot"></span> online • end-to-end encrypted'
+        : 'offline • end-to-end encrypted';
+
+      renderMessages(chat.messages);
+
+      // On-demand message history request to backend
+      if (window.ipcRenderer) {
+        window.ipcRenderer.send('get-messages', chatId);
+      }
+    }
+
+    function renderMessages(messages) {
+      const stream = document.getElementById('message-stream');
+      while (stream.children.length > 2) {
+        stream.removeChild(stream.lastChild);
+      }
+
+      // Filter out empty protocol packets so NO empty bubbles ever render!
+      const validMessages = (messages || []).filter(msg => {
+        if (msg.isVoice || msg.media_type === 'audio') return true;
+        if (msg.hasPhoto || msg.media_type === 'image') return true;
+        if (msg.hasDoc || msg.media_type === 'document') return true;
+        if (msg.media_type === 'video' || msg.media_type === 'sticker') return true;
+        if (msg.text && msg.text.trim().length > 0) return true;
+        return false;
+      });
+
+      if (!validMessages || validMessages.length === 0) {
+        const emptyNotice = document.createElement('div');
+        emptyNotice.style.cssText = 'text-align: center; color: var(--text-muted); padding: 40px; font-size: 13.5px;';
+        emptyNotice.textContent = 'No messages in this conversation yet. Send a message below!';
+        stream.appendChild(emptyNotice);
+        return;
+      }
+
+      validMessages.forEach(msg => {
+        const row = document.createElement('div');
+        row.className = `msg-row ${msg.isMe ? 'sent' : 'received'}`;
+        row.dataset.msgId = msg.id;
+
+        let contentHtml = '';
+        const isVoice = msg.isVoice || msg.media_type === 'audio';
+        const isImage = msg.hasPhoto || msg.media_type === 'image';
+        const isVideo = msg.media_type === 'video';
+        const isDoc = msg.hasDoc || msg.media_type === 'document';
+        const isSticker = msg.media_type === 'sticker';
+
+        if (isVoice) {
+          contentHtml = `
+            <div class="voice-note-card">
+              <button class="voice-play-btn" onclick="playVoiceMessage('${msg.id}')">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              </button>
+              <div class="voice-waveform-area">
+                <div class="waveform-bars" id="wave-${msg.id}">
+                  ${generateWaveformBars()}
+                </div>
+                <div class="voice-meta-row">
+                  <span id="time-${msg.id}">0:00 / ${msg.voiceDuration || '0:10'}</span>
+                  <span class="voice-speed-chip">1x</span>
+                </div>
+              </div>
+            </div>
+          `;
+        } else if (isImage) {
+          const imgSrc = msg.thumbnail_data || msg.photoUrl;
+          contentHtml = `
+            <div class="photo-msg-card ${imgSrc ? 'has-media' : ''}">
+              ${imgSrc ? `<img src="${imgSrc}" class="photo-msg-img" alt="Photo" />` : `
+                <div class="media-placeholder-card">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                  <span>📷 Photo</span>
+                </div>
+              `}
+            </div>
+            ${msg.text && msg.text !== '📷 Photo' ? `<div class="media-caption-text">${escapeHtml(msg.text)}</div>` : ''}
+          `;
+        } else if (isVideo) {
+          const thumbSrc = msg.thumbnail_data;
+          const durStr = msg.media_duration ? `${Math.round(msg.media_duration)}s` : '';
+          contentHtml = `
+            <div class="video-msg-card ${thumbSrc ? 'has-media' : ''}">
+              ${thumbSrc ? `
+                <img src="${thumbSrc}" class="video-msg-img" alt="Video preview" />
+                <div class="video-play-overlay">
+                  <div class="video-play-badge">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                    <span>${durStr || 'Video'}</span>
+                  </div>
+                </div>
+              ` : `
+                <div class="media-placeholder-card">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+                  <span>🎥 Video ${durStr ? `(${durStr})` : ''}</span>
+                </div>
+              `}
+            </div>
+            ${msg.text && msg.text !== '🎥 Video' ? `<div class="media-caption-text">${escapeHtml(msg.text)}</div>` : ''}
+          `;
+        } else if (isDoc) {
+          const docName = msg.file_name || msg.text || 'Document';
+          const sizeStr = msg.file_size ? formatFileSize(msg.file_size) : 'PDF / Attachment';
+          contentHtml = `
+            <div class="doc-msg-card">
+              <div class="doc-icon-wrap">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </div>
+              <div class="doc-info">
+                <div class="doc-title">${escapeHtml(docName)}</div>
+                <div class="doc-size">${sizeStr}</div>
+              </div>
+            </div>
+          `;
+        } else if (isSticker) {
+          contentHtml = `<div style="font-size: 28px; padding: 4px;">💟</div>`;
+        } else {
+          contentHtml = `
+            ${!msg.isMe && msg.sender ? `<div class="msg-sender-name">${escapeHtml(msg.sender)}</div>` : ''}
+            <div>${escapeHtml(msg.text || '')}</div>
+          `;
+        }
+
+        let tapbackHtml = '';
+        if (msg.reactions && msg.reactions.length > 0) {
+          const totalEmoji = msg.reactions.map(r => `${r.emoji} ${r.count}`).join(' ');
+          tapbackHtml = `<div class="tapback-capsule" onclick="addReaction('${msg.id}', '❤️')">${totalEmoji}</div>`;
+        }
+
+        row.innerHTML = `
+          <!-- Hover Tapback Picker -->
+          <div class="tapback-picker">
+            <button class="picker-emoji-btn" onclick="addReaction('${msg.id}', '❤️')">❤️</button>
+            <button class="picker-emoji-btn" onclick="addReaction('${msg.id}', '👍')">👍</button>
+            <button class="picker-emoji-btn" onclick="addReaction('${msg.id}', '😂')">😂</button>
+            <button class="picker-emoji-btn" onclick="addReaction('${msg.id}', '😮')">😮</button>
+            <button class="picker-emoji-btn" onclick="addReaction('${msg.id}', '😢')">😢</button>
+            <button class="picker-emoji-btn" onclick="addReaction('${msg.id}', '🙏')">🙏</button>
+          </div>
+
+          <div class="msg-bubble">
+            ${contentHtml}
+            <div class="msg-footer">
+              <span>${msg.time || ''}</span>
+              ${msg.isMe ? '<span class="msg-ticks"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="18 6 9 17 4 12"/><polyline points="22 10 13 21 11 18"/></svg></span>' : ''}
+            </div>
+            ${tapbackHtml}
+          </div>
+        `;
+
+        if (isImage && (msg.thumbnail_data || msg.photoUrl)) {
+          const card = row.querySelector('.photo-msg-card');
+          if (card) {
+            card.onclick = () => openMediaLightbox(msg.thumbnail_data || msg.photoUrl, 'image', msg.text !== '📷 Photo' ? msg.text : '');
+          }
+        } else if (isVideo && msg.thumbnail_data) {
+          const card = row.querySelector('.video-msg-card');
+          if (card) {
+            card.onclick = () => openMediaLightbox(msg.thumbnail_data, 'video', msg.text !== '🎥 Video' ? msg.text : '');
+          }
+        }
+
+        stream.appendChild(row);
+      });
+
+      stream.scrollTop = stream.scrollHeight;
+    }
+
+    function generateWaveformBars() {
+      let bars = '';
+      const heights = [8, 12, 16, 22, 18, 10, 14, 20, 24, 16, 12, 8, 14, 18, 22, 16, 12, 20, 24, 18, 14, 10, 16, 20, 18, 12, 8, 14, 18, 22, 16, 10];
+      for (let i = 0; i < heights.length; i++) {
+        bars += `<div class="wave-bar" style="height: ${heights[i]}px;" data-idx="${i}"></div>`;
+      }
+      return bars;
+    }
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    function formatFileSize(bytes) {
+      if (!bytes || bytes <= 0) return 'File';
+      const k = 1024;
+      const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+    }
+
+    // ========================================================
+    // SPATIAL MEDIA LIGHTBOX MODAL
+    // ========================================================
+    let currentLightboxMedia = null;
+
+    function openMediaLightbox(src, type, caption) {
+      if (!src) return;
+      currentLightboxMedia = { src, type, caption };
+      const modal = document.getElementById('modal-lightbox');
+      const wrapper = document.getElementById('lightbox-media-wrapper');
+      const captionEl = document.getElementById('lightbox-caption');
+
+      if (type === 'video') {
+        wrapper.innerHTML = `
+          <div style="position:relative; display:inline-block;">
+            <img src="${src}" class="lightbox-media-img" alt="Video frame" />
+            <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center;">
+              <div style="background: rgba(0,0,0,0.65); border: 1px solid rgba(255,255,255,0.25); border-radius:50%; width:64px; height:64px; display:flex; align-items:center; justify-content:center; color:#fff; box-shadow: 0 8px 24px rgba(0,0,0,0.4);">
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        wrapper.innerHTML = `<img src="${src}" class="lightbox-media-img" alt="Enlarged media preview" />`;
+      }
+
+      captionEl.textContent = caption || '';
+      captionEl.style.display = caption ? 'block' : 'none';
+      modal.classList.add('active');
+    }
+
+    function closeMediaLightbox(e) {
+      const modal = document.getElementById('modal-lightbox');
+      if (modal) modal.classList.remove('active');
+      currentLightboxMedia = null;
+    }
+
+    function downloadLightboxMedia() {
+      if (!currentLightboxMedia || !currentLightboxMedia.src) return;
+      const link = document.createElement('a');
+      link.href = currentLightboxMedia.src;
+      link.download = currentLightboxMedia.type === 'video' ? 'whatsapp_video_thumb.jpg' : 'whatsapp_image.jpg';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeMediaLightbox();
+        const qrModal = document.getElementById('modal-qr-pair');
+        if (qrModal) qrModal.classList.remove('active');
+      }
+    });
+
+    // ========================================================
+    // 4. SEND MESSAGE, ATTACHMENTS & VOICE RECORDING
+    // ========================================================
+    const composerInput = document.getElementById('composer-input');
+    const sendBtn = document.getElementById('btn-send');
+    const micBtn = document.getElementById('btn-mic');
+    const recordStrip = document.getElementById('recording-strip');
+    const recordTimer = document.getElementById('record-timer');
+    const recordVisualizer = document.getElementById('record-visualizer');
+
+    // Populate visualizer bars
+    for (let i = 0; i < 28; i++) {
+      const vbar = document.createElement('div');
+      vbar.className = 'live-vis-bar';
+      recordVisualizer.appendChild(vbar);
+    }
+
+    function sendMessage() {
+      const text = composerInput.value.trim();
+      if (!text || !currentChatId) return;
+
+      audioEngine.playTone(880, 'sine', 0.1);
+      composerInput.value = '';
+
+      if (window.ipcRenderer) {
+        window.ipcRenderer.send('send-message', currentChatId, text);
+      }
+    }
+
+    sendBtn.addEventListener('click', sendMessage);
+    composerInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+
+    // Real Voice Note Recording Flow
+    let isRecording = false;
+    let recordInterval = null;
+    let recordSeconds = 0;
+
+    micBtn.addEventListener('click', async () => {
+      if (!isRecording) {
+        await startRealVoiceRecording();
+      } else {
+        await stopAndSendRealVoice();
+      }
+    });
+
+    document.getElementById('btn-cancel-record').addEventListener('click', () => {
+      cancelRealRecording();
+    });
+    document.getElementById('btn-send-voice').addEventListener('click', async () => {
+      await stopAndSendRealVoice();
+    });
+
+    async function startRealVoiceRecording() {
+      isRecording = true;
+      recordSeconds = 0;
+      recordTimer.textContent = '0:00';
+      recordStrip.style.display = 'flex';
+      micBtn.classList.add('recording');
+
+      const vbars = recordVisualizer.querySelectorAll('.live-vis-bar');
+      recordInterval = setInterval(() => {
+        recordSeconds++;
+        const mins = Math.floor(recordSeconds / 60);
+        const secs = recordSeconds % 60;
+        recordTimer.textContent = `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+      }, 1000);
+
+      // Connect to real mic with live frequency feedback
+      const hasRealMic = await audioEngine.startMicrophoneRecording((freqData) => {
+        const step = Math.floor(freqData.length / vbars.length);
+        vbars.forEach((bar, idx) => {
+          const val = freqData[idx * step] || 0;
+          const h = 4 + (val / 255) * 20;
+          bar.style.height = `${h}px`;
+        });
+      });
+
+      if (!hasRealMic) {
+        // Fallback visualizer animation
+        setInterval(() => {
+          if (!isRecording) return;
+          vbars.forEach(bar => {
+            bar.style.height = `${4 + Math.random() * 20}px`;
+          });
+        }, 100);
+      }
+    }
+
+    function cancelRealRecording() {
+      isRecording = false;
+      clearInterval(recordInterval);
+      recordStrip.style.display = 'none';
+      micBtn.classList.remove('recording');
+      audioEngine.cancelMicrophoneRecording();
+    }
+
+    async function stopAndSendRealVoice() {
+      isRecording = false;
+      clearInterval(recordInterval);
+      recordStrip.style.display = 'none';
+      micBtn.classList.remove('recording');
+
+      const audioUrl = await audioEngine.stopMicrophoneRecording();
+      audioEngine.playTone(880, 'sine', 0.12);
+
+      const chat = chatsStore.find(c => c.id === currentChatId);
+      if (!chat) return;
+
+      const durationStr = `0:${recordSeconds < 10 ? '0' : ''}${recordSeconds || 5}`;
+      const newVoiceMsg = {
+        id: 'voice-' + Date.now(),
+        sender: userProfile.name,
+        isVoice: true,
+        voiceUrl: audioUrl,
+        voiceDuration: durationStr,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        isMe: true
+      };
+      chat.messages.push(newVoiceMsg);
+      chat.lastSnippet = `🎙 Voice note (${durationStr})`;
+      chat.time = newVoiceMsg.time;
+
+      savePersistedData();
+      renderMessages(chat.messages);
+      renderChatsList();
+    }
+
+    // Playback of voice note
+    let stopCurrentVoicePlayback = null;
+    function playVoiceMessage(msgId) {
+      if (stopCurrentVoicePlayback) {
+        stopCurrentVoicePlayback();
+        stopCurrentVoicePlayback = null;
+      }
+
+      const chat = chatsStore.find(c => c.id === currentChatId);
+      if (!chat) return;
+      const msg = chat.messages.find(m => m.id === msgId);
+      if (!msg) return;
+
+      const bottomTitle = document.getElementById('bottom-title');
+      const bottomSub = document.getElementById('bottom-sub');
+      const bottomIcon = document.getElementById('bottom-icon');
+      bottomIcon.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>`;
+      bottomTitle.textContent = `Voice Note — ${msg.isMe ? userProfile.name : chat.name}`;
+      bottomSub.textContent = "Playing Spatial Audio • 1.0x";
+
+      const waveContainer = document.getElementById(`wave-${msgId}`);
+      const timeLabel = document.getElementById(`time-${msgId}`);
+      const bars = waveContainer ? waveContainer.querySelectorAll('.wave-bar') : [];
+
+      if (msg.voiceUrl) {
+        stopCurrentVoicePlayback = audioEngine.playAudioUrl(
+          msg.voiceUrl,
+          (progress, currentTime, duration) => {
+            const barIndex = Math.floor(progress * bars.length);
+            bars.forEach((b, idx) => {
+              if (idx <= barIndex) b.classList.add('active');
+              else b.classList.remove('active');
+            });
+            if (timeLabel) {
+              const sec = Math.floor(currentTime);
+              timeLabel.textContent = `0:${sec < 10 ? '0' : ''}${sec} / ${msg.voiceDuration}`;
+            }
+          },
+          () => {
+            bars.forEach(b => b.classList.remove('active'));
+            bottomTitle.textContent = "Lotus Chat — Dynamic Spatial Client";
+            bottomSub.textContent = "End-to-End Encrypted • ProMotion 120Hz";
+            bottomIcon.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
+            stopCurrentVoicePlayback = null;
+          }
+        );
+      } else {
+        // Synthesizer playback fallback
+        audioEngine.playTone(440, 'triangle', 0.2);
+      }
+    }
+
+    function addReaction(msgId, emoji) {
+      audioEngine.playTone(950, 'sine', 0.08);
+      const chat = chatsStore.find(c => c.id === currentChatId);
+      if (!chat) return;
+      const msg = chat.messages.find(m => m.id === msgId);
+      if (!msg) return;
+
+      if (!msg.reactions) msg.reactions = [];
+      const existing = msg.reactions.find(r => r.emoji === emoji);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        msg.reactions.push({ emoji: emoji, count: 1 });
+      }
+
+      savePersistedData();
+      renderMessages(chat.messages);
+    }
+
+    // ========================================================
+    // 5. ATTACHMENT PICKER (Real Photos & Files)
+    // ========================================================
+    const filePicker = document.getElementById('real-file-picker');
+    let currentAttachmentType = 'photo';
+
+    document.getElementById('opt-attach-photo').onclick = () => {
+      currentAttachmentType = 'photo';
+      filePicker.accept = 'image/*';
+      filePicker.click();
+      attachPopover.classList.remove('active');
+    };
+
+    document.getElementById('opt-attach-doc').onclick = () => {
+      currentAttachmentType = 'doc';
+      filePicker.accept = '*';
+      filePicker.click();
+      attachPopover.classList.remove('active');
+    };
+
+    filePicker.onchange = (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      const chat = chatsStore.find(c => c.id === currentChatId);
+      if (!chat) return;
+
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        const timeNow = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        if (currentAttachmentType === 'photo') {
+          chat.messages.push({
+            id: 'photo-' + Date.now(),
+            sender: userProfile.name,
+            hasPhoto: true,
+            photoUrl: event.target.result,
+            time: timeNow,
+            isMe: true
+          });
+          chat.lastSnippet = '📷 Photo';
+        } else {
+          chat.messages.push({
+            id: 'doc-' + Date.now(),
+            sender: userProfile.name,
+            hasDoc: true,
+            docName: file.name,
+            docSize: (file.size / 1024).toFixed(1) + ' KB',
+            time: timeNow,
+            isMe: true
+          });
+          chat.lastSnippet = `📄 ${file.name}`;
+        }
+        chat.time = timeNow;
+        savePersistedData();
+        renderMessages(chat.messages);
+        renderChatsList();
+      };
+      reader.readAsDataURL(file);
+      filePicker.value = '';
+    };
+
+    // ========================================================
+    // 6. DYNAMIC NEW CONVERSATION MODAL
+    // ========================================================
+    const modalNewChat = document.getElementById('modal-new-chat');
+    document.getElementById('btn-new-chat').onclick = () => modalNewChat.classList.add('active');
+    document.getElementById('btn-dock-new-chat').onclick = () => modalNewChat.classList.add('active');
+    document.getElementById('btn-close-new-chat').onclick = () => modalNewChat.classList.remove('active');
+
+    let selectedChatTypeGroup = false;
+    document.getElementById('chip-type-direct').onclick = function() {
+      selectedChatTypeGroup = false;
+      this.classList.add('active');
+      document.getElementById('chip-type-group').classList.remove('active');
+    };
+    document.getElementById('chip-type-group').onclick = function() {
+      selectedChatTypeGroup = true;
+      this.classList.add('active');
+      document.getElementById('chip-type-direct').classList.remove('active');
+    };
+
+    document.getElementById('btn-submit-new-chat').onclick = () => {
+      const nameInput = document.getElementById('new-contact-name');
+      const snippetInput = document.getElementById('new-contact-snippet');
+      const name = nameInput.value.trim();
+      if (!name) return;
+
+      const colors = [
+        'linear-gradient(135deg, #10b981, #059669)',
+        'linear-gradient(135deg, #3b82f6, #1d4ed8)',
+        'linear-gradient(135deg, #8b5cf6, #6d28d9)',
+        'linear-gradient(135deg, #ec4899, #be185d)',
+        'linear-gradient(135deg, #f59e0b, #d97706)'
+      ];
+      const randomColor = colors[Math.floor(Math.random() * colors.length)];
+      const initials = name.split(' ').map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'CC';
+
+      const newChat = {
+        id: 'chat-' + Date.now(),
+        name: name,
+        avatarBg: randomColor,
+        avatarInitials: initials,
+        verified: false,
+        isGroup: selectedChatTypeGroup,
+        online: true,
+        pinned: false,
+        unread: 0,
+        time: 'Just now',
+        lastSnippet: snippetInput.value.trim() || 'Conversation started',
+        messages: []
+      };
+
+      if (snippetInput.value.trim()) {
+        newChat.messages.push({
+          id: 'msg-' + Date.now(),
+          sender: name,
+          text: snippetInput.value.trim(),
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          isMe: false
+        });
+      }
+
+      chatsStore.unshift(newChat);
+      savePersistedData();
+      modalNewChat.classList.remove('active');
+      nameInput.value = '';
+      snippetInput.value = '';
+
+      renderChatsList();
+      selectChat(newChat.id);
+    };
+
+    // Delete Chat Button
+    document.getElementById('btn-delete-chat').onclick = () => {
+      if (chatsStore.length <= 1) {
+        alert("You must keep at least one conversation.");
+        return;
+      }
+      if (confirm("Delete this conversation and its messages?")) {
+        chatsStore = chatsStore.filter(c => c.id !== currentChatId);
+        savePersistedData();
+        if (chatsStore.length > 0) {
+          selectChat(chatsStore[0].id);
+        }
+        renderChatsList();
+      }
+    };
+
+    // ========================================================
+    // 7. USER PROFILE EDITOR MODAL
+    // ========================================================
+    const modalProfile = document.getElementById('modal-profile');
+    document.getElementById('btn-user-profile').onclick = () => {
+      document.getElementById('profile-name-input').value = userProfile.name;
+      document.getElementById('profile-initials-input').value = userProfile.initials;
+      modalProfile.classList.add('active');
+    };
+    document.getElementById('btn-close-profile').onclick = () => modalProfile.classList.remove('active');
+
+    document.getElementById('btn-save-profile').onclick = () => {
+      const pName = document.getElementById('profile-name-input').value.trim() || 'Me';
+      const pInitials = document.getElementById('profile-initials-input').value.trim() || 'ME';
+      userProfile.name = pName;
+      userProfile.initials = pInitials;
+      savePersistedData();
+      updateProfileUI();
+      modalProfile.classList.remove('active');
+      const chat = chatsStore.find(c => c.id === currentChatId);
+      if (chat) renderMessages(chat.messages);
+    };
+
+    document.getElementById('btn-clear-all-data').onclick = () => {
+      if (confirm("Reset conversations to default?")) {
+        chatsStore = JSON.parse(JSON.stringify(DEFAULT_CHATS));
+        currentChatId = chatsStore[0].id;
+        savePersistedData();
+        renderChatsList();
+        selectChat(currentChatId);
+        modalProfile.classList.remove('active');
+      }
+    };
+
+    // ========================================================
+    // 8. THEME SWITCHER & WINDOW CONTROLS
+    // ========================================================
+    const THEMES = ['visionos-warm', 'obsidian-dark', 'pure-light', 'midnight-sapphire'];
+    let currentTheme = localStorage.getItem(STORAGE_KEY_THEME) || 'visionos-warm';
+    document.documentElement.setAttribute('data-spatial-theme', currentTheme);
+
+    document.getElementById('btn-theme-switcher').onclick = () => {
+      const nextIdx = (THEMES.indexOf(currentTheme) + 1) % THEMES.length;
+      currentTheme = THEMES[nextIdx];
+      document.documentElement.setAttribute('data-spatial-theme', currentTheme);
+      localStorage.setItem(STORAGE_KEY_THEME, currentTheme);
+    };
+
+    document.getElementById('btn-win-close').onclick = () => {
+      if (window.ipcRenderer) window.ipcRenderer.send('window-close');
+    };
+    document.getElementById('btn-win-min').onclick = () => {
+      if (window.ipcRenderer) window.ipcRenderer.send('window-minimize');
+    };
+    document.getElementById('btn-win-max').onclick = () => {
+      if (window.ipcRenderer) window.ipcRenderer.send('window-maximize');
+    };
+
+    // Native Drag on Drag Regions
+    const dragRegion = document.getElementById('spatial-drag-region');
+    const bottomGrab = document.getElementById('vision-bottom-grab');
+    [dragRegion, bottomGrab].forEach(el => {
+      el.addEventListener('mousedown', (e) => {
+        if (e.button === 0 && window.ipcRenderer) {
+          window.ipcRenderer.send('window-start-drag');
+        }
+      });
+    });
+
+    // Popover Toggles
+    const attachBtn = document.getElementById('btn-attachment');
+    const attachPopover = document.getElementById('attachment-popover');
+    attachBtn.onclick = (e) => {
+      e.stopPropagation();
+      attachPopover.classList.toggle('active');
+      emojiPopover.classList.remove('active');
+    };
+
+    const emojiBtn = document.getElementById('btn-emoji');
+    const emojiPopover = document.getElementById('emoji-popover');
+    emojiBtn.onclick = (e) => {
+      e.stopPropagation();
+      emojiPopover.classList.toggle('active');
+      attachPopover.classList.remove('active');
+    };
+
+    document.querySelectorAll('.picker-emoji-btn').forEach(btn => {
+      btn.onclick = () => {
+        const em = btn.dataset.emoji;
+        if (em) {
+          composerInput.value += em;
+          emojiPopover.classList.remove('active');
+          composerInput.focus();
+        }
+      };
+    });
+
+    window.onclick = () => {
+      attachPopover.classList.remove('active');
+      emojiPopover.classList.remove('active');
+    };
+
+    // Search and Filter Handling
+    document.getElementById('search-input').oninput = (e) => {
+      renderChatsList(currentFilter, e.target.value);
+    };
+
+    document.querySelectorAll('.filter-chip[data-filter]').forEach(chip => {
+      chip.onclick = () => {
+        document.querySelectorAll('.filter-chip[data-filter]').forEach(c => c.classList.remove('active'));
+        chip.classList.add('active');
+        renderChatsList(chip.dataset.filter, document.getElementById('search-input').value);
+      };
+    });
+
+    // Audio & Video Call Actions (VisionOS Call HUD)
+    document.getElementById('btn-audio-call').onclick = () => {
+      const bottomTitle = document.getElementById('bottom-title');
+      const bottomSub = document.getElementById('bottom-sub');
+      const bottomIcon = document.getElementById('bottom-icon');
+      const chat = chatsStore.find(c => c.id === currentChatId);
+      audioEngine.playTone(523.25, 'sine', 0.2);
+
+      bottomIcon.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>`;
+      bottomTitle.textContent = `Call Connected: ${chat ? chat.name : 'Unknown'}`;
+      bottomSub.textContent = "Spatial Audio Call Active • 00:01 • Tap to End";
+    };
+
+    document.getElementById('btn-video-call').onclick = () => {
+      const bottomTitle = document.getElementById('bottom-title');
+      const bottomSub = document.getElementById('bottom-sub');
+      const chat = chatsStore.find(c => c.id === currentChatId);
+      audioEngine.playTone(659.25, 'sine', 0.2);
+      bottomTitle.textContent = `Spatial Video Call: ${chat ? chat.name : 'Unknown'}`;
+      bottomSub.textContent = "720p HD Stream Active • Low Latency Direct Feed";
+    };
+
+    // Bottom info button
+    document.getElementById('btn-bottom-info').onclick = () => {
+      alert(`Lotus Chat Status:\nTotal Conversations: ${chatsStore.length}\nUser: ${userProfile.name}\nTheme: ${currentTheme}\nAudio Engine: Web Audio + MediaRecorder`);
+    };
+
+    // Re-link WhatsApp Account Button
+    const btnRelinkWa = document.getElementById('btn-relink-wa');
+    if (btnRelinkWa) {
+      btnRelinkWa.onclick = () => {
+        if (confirm("Re-link your WhatsApp account?\n\nThis will reset your local companion session and generate a fresh QR code so your phone can re-sync all past messages, contacts, and conversations.")) {
+          if (window.ipcRenderer) {
+            window.ipcRenderer.send('relink');
+            document.getElementById('modal-qr-pair').classList.add('active');
+            document.getElementById('qr-code-display').innerHTML = '<div style="width: 240px; height: 240px; display: flex; align-items: center; justify-content: center; color: #666; font-size: 13px;">Generating fresh QR code...</div>';
+            document.getElementById('qr-pair-status').textContent = 'Waiting for WhatsApp QR code...';
+          }
+        }
+      };
+    }
+
+    // OpenHoy Menu Bar Toggle button in dock
+    const btnToggleOpenhoy = document.getElementById('btn-toggle-openhoy');
+    if (btnToggleOpenhoy) {
+      btnToggleOpenhoy.onclick = () => {
+        if (window.ipcRenderer) {
+          window.ipcRenderer.send('toggle-panel');
+        }
+      };
+    }
+
+    // QR Code modal close button
+    const btnCloseQr = document.getElementById('btn-close-qr');
+    if (btnCloseQr) {
+      btnCloseQr.onclick = () => {
+        document.getElementById('modal-qr-pair').classList.remove('active');
+      };
+    }
+
+    // WhatsApp Backend Real-Time Event Dispatcher
+    if (window.ipcRenderer) {
+      window.ipcRenderer.on('wa_event', (event) => {
+        if (!event) return;
+
+        switch (event.type) {
+          case 'QrCode':
+            const qrModal = document.getElementById('modal-qr-pair');
+            const qrDisplay = document.getElementById('qr-code-display');
+            if (event.payload && event.payload.svg) {
+              qrDisplay.innerHTML = event.payload.svg;
+            }
+            qrModal.classList.add('active');
+            break;
+
+          case 'PairSuccess':
+            const statusEl = document.getElementById('qr-pair-status');
+            if (statusEl) statusEl.textContent = '✓ Pairing Successful! Syncing messages...';
+            setTimeout(() => {
+              document.getElementById('modal-qr-pair').classList.remove('active');
+            }, 1200);
+            break;
+
+          case 'Connected':
+            document.getElementById('modal-qr-pair').classList.remove('active');
+            const bottomSub = document.getElementById('bottom-sub');
+            const bottomTitle = document.getElementById('bottom-title');
+            bottomTitle.textContent = 'Official WhatsApp Protocol Engine';
+            bottomSub.textContent = `Multi-Device Active • ${event.payload.phone || 'Connected'} • Noise E2E Transport`;
+            if (event.payload.push_name) {
+              userProfile.name = event.payload.push_name;
+              userProfile.initials = event.payload.push_name.split(' ').map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'WA';
+              updateProfileUI();
+            }
+            break;
+
+          case 'Disconnected':
+            document.getElementById('bottom-sub').textContent = 'Reconnecting to WhatsApp network...';
+            break;
+
+          case 'ChatList':
+            if (event.payload) {
+              const prevSelected = currentChatId;
+              chatsStore = event.payload.map(c => {
+                const existing = chatsStore.find(ex => ex.id === c.jid);
+                const initials = c.name
+                  ? c.name.split(' ').map(p => p[0]).filter(Boolean).join('').slice(0, 2).toUpperCase()
+                  : 'WA';
+                return {
+                  id: c.jid,
+                  name: c.name,
+                  avatarBg: existing ? existing.avatarBg : 'linear-gradient(135deg, #10b981, #059669)',
+                  avatarInitials: initials || 'WA',
+                  verified: false,
+                  isGroup: c.jid.includes('@g.us'),
+                  online: c.is_online,
+                  pinned: c.is_pinned,
+                  unread: c.unread_count,
+                  time: c.timestamp ? new Date(c.timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
+                  lastSnippet: c.last_message || '',
+                  messages: existing ? existing.messages : []
+                };
+              });
+              renderChatsList(currentFilter);
+              const toSelect = (prevSelected && chatsStore.some(c => c.id === prevSelected))
+                ? prevSelected
+                : (chatsStore[0] ? chatsStore[0].id : null);
+              if (toSelect) {
+                selectChat(toSelect);
+              }
+            }
+            break;
+
+          case 'ChatMessages':
+            if (event.payload && event.payload.chat_jid) {
+              const { chat_jid, messages } = event.payload;
+              const targetChat = chatsStore.find(c => c.id === chat_jid);
+              if (targetChat) {
+                targetChat.messages = (messages || []).map(m => ({
+                  id: m.id,
+                  sender: m.sender_name,
+                  text: m.text,
+                  time: m.timestamp ? new Date(m.timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
+                  isMe: m.from_me,
+                  isVoice: m.media_type === 'audio',
+                  media_type: m.media_type,
+                  media_duration: m.media_duration,
+                  voiceDuration: m.media_duration ? `0:${Math.round(m.media_duration)}` : '0:10',
+                  thumbnail_data: m.thumbnail_data,
+                  file_name: m.file_name,
+                  file_size: m.file_size,
+                  reactions: []
+                }));
+                if (currentChatId === chat_jid) {
+                  renderMessages(targetChat.messages);
+                }
+              }
+            }
+            break;
+
+          case 'NewMessage':
+            const msg = event.payload;
+            if (!msg || (!msg.text && !msg.media_type && !msg.thumbnail_data)) break;
+
+            let chat = chatsStore.find(c => c.id === msg.chat_jid);
+            const timeStr = new Date(msg.timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            const snippetText = msg.text || (msg.media_type === 'image' ? '📷 Photo' : (msg.media_type === 'video' ? '🎥 Video' : (msg.media_type === 'document' ? '📄 Document' : '')));
+
+            if (!chat) {
+              const initials = msg.sender_name
+                ? msg.sender_name.split(' ').map(p => p[0]).filter(Boolean).join('').slice(0, 2).toUpperCase()
+                : 'WA';
+              chat = {
+                id: msg.chat_jid,
+                name: msg.sender_name,
+                avatarBg: 'linear-gradient(135deg, #3b82f6, #1d4ed8)',
+                avatarInitials: initials || 'WA',
+                verified: false,
+                isGroup: msg.chat_jid.includes('@g.us'),
+                online: true,
+                pinned: false,
+                unread: msg.from_me ? 0 : 1,
+                time: timeStr,
+                lastSnippet: snippetText,
+                messages: []
+              };
+              chatsStore.unshift(chat);
+            } else {
+              chat.lastSnippet = snippetText;
+              chat.time = timeStr;
+              if (!msg.from_me && chat.id !== currentChatId) {
+                chat.unread = (chat.unread || 0) + 1;
+              }
+            }
+
+            chat.messages.push({
+              id: msg.id,
+              sender: msg.sender_name,
+              text: msg.text,
+              time: timeStr,
+              isMe: msg.from_me,
+              isVoice: msg.media_type === 'audio',
+              media_type: msg.media_type,
+              media_duration: msg.media_duration,
+              voiceDuration: msg.media_duration ? `0:${Math.round(msg.media_duration)}` : '0:10',
+              thumbnail_data: msg.thumbnail_data,
+              file_name: msg.file_name,
+              file_size: msg.file_size,
+              reactions: []
+            });
+
+            renderChatsList(currentFilter);
+            if (currentChatId === msg.chat_jid) {
+              renderMessages(chat.messages);
+            }
+            break;
+
+          case 'Typing':
+            const typingPayload = event.payload;
+            if (typingPayload && typingPayload.chat_jid === currentChatId) {
+              const statusEl = document.getElementById('active-chat-status');
+              if (typingPayload.is_typing) {
+                statusEl.innerHTML = '<span class="convo-status-dot"></span> typing...';
+              } else {
+                statusEl.innerHTML = '<span class="convo-status-dot"></span> online • end-to-end encrypted';
+              }
+            }
+            break;
+        }
+      });
+
+      // Request chat list on boot
+      window.ipcRenderer.send('get-chats');
+    }
+
+    // Initial Startup
+    loadPersistedData();
+    renderChatsList();
+    if (currentChatId) {
+      selectChat(currentChatId);
+    }
+  </script>
+</body>
+</html>

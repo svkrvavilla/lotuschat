@@ -1,0 +1,10 @@
+# Rust build artifacts
+lotus-chat/target/
+
+# macOS app bundle build output
+Lotus Chat.app/
+
+# Local tooling / runtime state
+.freebuff/
+.zwork/
+.DS_Store
