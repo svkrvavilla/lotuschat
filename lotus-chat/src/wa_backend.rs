@@ -1121,7 +1121,7 @@ impl WaManager {
                                                 .map(|c| c.avatar_url.is_none())
                                                 .unwrap_or(false)
                                         };
-                                        if wants_avatar {
+                                        if wants_avatar && !chat_jid.ends_with("@newsletter") && !chat_jid.ends_with("@broadcast") {
                                             let av_client = client.clone();
                                             let av_state = state_clone.clone();
                                             let av_proxy = app_event_proxy.clone();
@@ -1592,7 +1592,11 @@ impl WaManager {
                                                 let mut v: Vec<(String, u64, bool)> = s
                                                     .chats
                                                     .values()
-                                                    .filter(|c| c.avatar_url.is_none())
+                                                    .filter(|c| {
+                                                        c.avatar_url.is_none()
+                                                            && !c.jid.ends_with("@newsletter")
+                                                            && !c.jid.ends_with("@broadcast")
+                                                    })
                                                     .map(|c| (c.jid.clone(), c.timestamp, c.is_group))
                                                     .collect();
                                                 v.sort_by(|a, b| b.1.cmp(&a.1));
