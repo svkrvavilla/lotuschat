@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use whatsapp_rust::prelude::*;
+use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::store::SqliteStore;
 use whatsapp_rust::types::events as wa_events;
 use whatsapp_rust::wacore::proto_helpers::MessageExt;
@@ -58,6 +59,7 @@ pub struct SavedChatState {
 #[serde(tag = "type", content = "payload")]
 pub enum WaBackendEvent {
     QrCode { code: String, svg: String },
+    PairingCode { code: String },
     PairSuccess,
     Connected { phone: Option<String>, push_name: Option<String> },
     Disconnected { reason: String },
@@ -78,6 +80,7 @@ pub enum WaCommand {
     SendTyping { chat_jid: String, state: String },
     PresenceSubscribe { jid: String },
     PresenceUnsubscribe { jid: String },
+    RequestPairCode { phone: String },
     Relink,
 }
 
@@ -588,6 +591,7 @@ impl WaManager {
                     }
 
                     let mut should_relink = false;
+                    let mut should_respawn = false;
 
                     // Inner Event & Command Loop
                     loop {
@@ -738,6 +742,30 @@ impl WaManager {
                                         if let Ok(j) = jid.parse::<Jid>() {
                                             if let Err(e) = client.presence().unsubscribe(&j).await {
                                                 eprintln!("[Lotus WA] Presence unsubscribe failed: {:?}", e);
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::RequestPairCode { phone } => {
+                                        let digits: String = phone.chars().filter(|c| c.is_ascii_digit()).collect();
+                                        if digits.len() < 8 {
+                                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error("Enter your full number incl. country code, e.g. 919121669562.".to_string())));
+                                        } else {
+                                            let options = PairCodeOptions {
+                                                phone_number: digits,
+                                                show_push_notification: true,
+                                                custom_code: None,
+                                                ..Default::default()
+                                            };
+                                            match client.pair_with_code(options).await {
+                                                Ok(code) => {
+                                                    println!("[Lotus WA] Pairing code generated for phone entry");
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::PairingCode { code }));
+                                                }
+                                                Err(e) => {
+                                                    eprintln!("[Lotus WA] Pair code request failed: {:?}", e);
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Pairing code failed: {e}"))));
+                                                }
                                             }
                                         }
                                     }
@@ -1151,14 +1179,24 @@ impl WaManager {
                                         let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
                                     }
 
+                                    E::PairingCode(pc) => {
+                                        let ev = WaBackendEvent::PairingCode { code: pc.code.clone() };
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
                                     E::PairingCodeError(e) => {
                                         let ev = WaBackendEvent::Error(format!("Pairing code error: {}", e.error));
                                         let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
                                     }
 
                                     E::PairingQrCodesExhausted(_) => {
-                                        let ev = WaBackendEvent::Error("QR code expired — reconnecting for a fresh one…".to_string());
+                                        let ev = WaBackendEvent::Error("QR batch expired — reconnecting for a fresh code…".to_string());
                                         let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                        // The server stops rotating refs at UNPAIRED_IDLE and keeps
+                                        // the socket up without ever sending a new QR — respawn the
+                                        // bot to get a fresh batch.
+                                        should_respawn = true;
+                                        break;
                                     }
 
                                     E::QrScannedWithoutMultidevice(_) => {
@@ -1229,6 +1267,10 @@ impl WaManager {
                         }));
                         tokio::time::sleep(tokio::time::Duration::from_millis(600)).await;
                         // Next iteration of outer loop will spawn a fresh Bot and emit QrCode!
+                    } else if should_respawn {
+                        println!("[Lotus WA] Pairing refs exhausted — respawning bot for a fresh QR batch...");
+                        tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
+                        // Keep session files: the identity is fine, only the QR refs ran out.
                     } else {
                         break;
                     }

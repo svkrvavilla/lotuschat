@@ -1440,9 +1440,9 @@
       left: 0;
       right: 0;
       bottom: 0;
-      background: rgba(0, 0, 0, 0.55);
-      backdrop-filter: blur(20px);
-      -webkit-backdrop-filter: blur(20px);
+      background: rgba(10, 12, 16, 0.38);
+      backdrop-filter: blur(2px);
+      -webkit-backdrop-filter: blur(2px);
       z-index: 100;
       display: flex;
       align-items: center;
@@ -1935,6 +1935,17 @@
         1. Open <strong>WhatsApp</strong> on your phone<br>
         2. Tap <strong>Settings</strong> > <strong>Linked Devices</strong><br>
         3. Tap <strong>Link a Device</strong> and point your camera here
+      </div>
+      <div style="margin-top: 14px; display: flex; align-items: center; gap: 10px; color: var(--text-muted); font-size: 12px; font-weight: 600;">
+        <div style="flex: 1; height: 1px; background: rgba(128,128,128,0.35);"></div>OR LINK WITHOUT CAMERA<div style="flex: 1; height: 1px; background: rgba(128,128,128,0.35);"></div>
+      </div>
+      <div style="margin-top: 12px; display: flex; gap: 8px;">
+        <input id="pair-phone-input" type="tel" placeholder="Phone number incl. country code, e.g. 919121669562" style="flex: 1; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(128,128,128,0.4); background: rgba(255,255,255,0.75); color: #222; font-size: 13px; outline: none;">
+        <button id="btn-get-pair-code" style="padding: 10px 16px; border-radius: 12px; border: none; background: #25D366; color: #fff; font-weight: 700; font-size: 13px; cursor: pointer;">Get code</button>
+      </div>
+      <div id="pair-code-display" style="display: none; margin-top: 14px; padding: 14px; border-radius: 14px; background: rgba(37, 211, 102, 0.12); border: 1px solid rgba(37, 211, 102, 0.4);">
+        <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; line-height: 1.5;">On your phone: <strong>WhatsApp → Settings → Linked devices → Link a device → <em>Link with phone number instead</em></strong>, then enter:</div>
+        <div id="pair-code-value" style="font-size: 30px; font-weight: 800; letter-spacing: 6px; color: #128C7E;"></div>
       </div>
       <div id="qr-pair-status" style="margin-top: 12px; font-size: 13px; color: #25D366; font-weight: 600;"></div>
     </div>
@@ -3134,6 +3145,24 @@
       };
     }
 
+    // Phone-number pairing (no camera needed)
+    const btnPairCode = document.getElementById('btn-get-pair-code');
+    if (btnPairCode) {
+      btnPairCode.onclick = () => {
+        const phoneInput = document.getElementById('pair-phone-input');
+        const phone = (phoneInput.value || '').replace(/[^0-9]/g, '');
+        const pcStatus = document.getElementById('qr-pair-status');
+        if (phone.length < 8) {
+          pcStatus.textContent = 'Enter your full number incl. country code, e.g. 919121669562';
+          pcStatus.style.color = '#e5484d';
+          return;
+        }
+        pcStatus.textContent = 'Requesting pairing code…';
+        pcStatus.style.color = '#25D366';
+        if (window.ipcRenderer) window.ipcRenderer.send('pair-code', phone);
+      };
+    }
+
     // QR Code modal close button
     const btnCloseQr = document.getElementById('btn-close-qr');
     if (btnCloseQr) {
@@ -3179,7 +3208,29 @@
             if (event.payload && event.payload.svg) {
               qrDisplay.innerHTML = event.payload.svg;
             }
+            const qrHint = document.getElementById('qr-pair-status');
+            if (qrHint) {
+              qrHint.textContent = 'Scan the latest code — it refreshes every ~20 seconds.';
+              qrHint.style.color = '#25D366';
+            }
             qrModal.classList.add('active');
+            break;
+
+          case 'PairingCode':
+            if (event.payload && event.payload.code) {
+              const pcVal = document.getElementById('pair-code-value');
+              const pcBox = document.getElementById('pair-code-display');
+              if (pcVal && pcBox) {
+                const raw = String(event.payload.code).toUpperCase().replace(/[^A-Z0-9]/g, '');
+                pcVal.textContent = raw.length === 8 ? raw.slice(0, 4) + '-' + raw.slice(4) : raw;
+                pcBox.style.display = 'block';
+              }
+              const pcStatus = document.getElementById('qr-pair-status');
+              if (pcStatus) {
+                pcStatus.textContent = 'Type the code on your phone within ~2 minutes.';
+                pcStatus.style.color = '#25D366';
+              }
+            }
             break;
 
           case 'PairSuccess':

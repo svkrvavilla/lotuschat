@@ -72,12 +72,39 @@ fn load_tray_icon(app_root: &Path) -> Option<TrayIcon> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn show_already_running_dialog() {
+    unsafe {
+        let alert: id = msg_send![Class::get("NSAlert").unwrap(), alloc];
+        let () = msg_send![alert, init];
+        let title: id = msg_send![
+            Class::get("NSString").unwrap(),
+            stringWithUTF8String: b"Lotus Chat is already running\0".as_ptr()
+        ];
+        let info: id = msg_send![
+            Class::get("NSString").unwrap(),
+            stringWithUTF8String: b"Another Lotus Chat instance owns the local session.\nUse its menu-bar (tray) icon to reopen the window, or quit that instance first.\0".as_ptr()
+        ];
+        let () = msg_send![alert, setMessageText: title];
+        let () = msg_send![alert, setInformativeText: info];
+        let () = msg_send![alert, runModal];
+    }
+}
+
 fn main() {
     let app_root = get_app_root();
     println!("Starting Lotus Chat Official WhatsApp Edition from root: {:?}", app_root);
 
     let mut settings = load_settings();
-    let server = HttpServer::start(app_root.clone());
+    let server = match HttpServer::start(app_root.clone()) {
+        Some(s) => s,
+        None => {
+            eprintln!("[Lotus] Port 26471 already in use — another Lotus Chat instance is running.");
+            #[cfg(target_os = "macos")]
+            show_already_running_dialog();
+            std::process::exit(0);
+        }
+    };
     let port = server.port();
 
     let event_loop: EventLoop<UserAppEvent> = EventLoopBuilder::<UserAppEvent>::with_user_event().build();
@@ -373,6 +400,13 @@ fn main() {
                                 if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
                                     let _ = wa_manager.cmd_tx.try_send(WaCommand::GetMessages {
                                         chat_jid: chat_jid.to_string(),
+                                    });
+                                }
+                            }
+                            "pair-code" => {
+                                if let Some(phone) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::RequestPairCode {
+                                        phone: phone.to_string(),
                                     });
                                 }
                             }

@@ -11,14 +11,16 @@ pub struct HttpServer {
 }
 
 impl HttpServer {
-    pub fn start(app_root: PathBuf) -> Self {
-        // Bind a stable port so the webview origin (and its localStorage) survives
-        // restarts; fall back to an ephemeral port if the preferred ones are taken.
-        let server = ["127.0.0.1:26471", "127.0.0.1:26472", "127.0.0.1:26473"]
-            .iter()
-            .find_map(|addr| Server::http(addr).ok())
-            .unwrap_or_else(|| Server::http("127.0.0.1:0").expect("Failed to bind local HTTP server"));
-        let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(8080);
+    /// Binds the single well-known port. Failure means another Lotus Chat
+    /// instance (or another app) already owns it — callers treat that as
+    /// "already running". The port doubles as the single-instance lock and
+    /// keeps the webview origin stable for localStorage.
+    pub fn start(app_root: PathBuf) -> Option<Self> {
+        let server = match Server::http("127.0.0.1:26471") {
+            Ok(s) => s,
+            Err(_) => return None,
+        };
+        let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(26471);
         let session_token = format!("{:x}{:x}", rand_u64(), rand_u64());
 
         let root_arc = Arc::new(app_root);
@@ -72,10 +74,10 @@ impl HttpServer {
             }
         });
 
-        Self {
+        Some(Self {
             port,
             session_token,
-        }
+        })
     }
 
     pub fn port(&self) -> u16 {
