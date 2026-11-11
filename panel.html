@@ -436,6 +436,8 @@
       });
     }
 
+    let lastSubJid = null;
+
     function selectChat(jid) {
       currentJid = jid;
       const chat = chats.find(c => c.jid === jid);
@@ -451,6 +453,20 @@
 
       if (window.ipcRenderer) {
         window.ipcRenderer.send('get-messages', jid);
+        // Read receipts + presence subscription for real chats
+        if (!jid.includes('@g.us') && !jid.includes('@newsletter') && !jid.includes('@broadcast')) {
+          if (lastSubJid !== jid) {
+            window.ipcRenderer.send('subscribe-presence', jid);
+            if (lastSubJid) {
+              window.ipcRenderer.send('unsubscribe-presence', lastSubJid);
+            }
+            lastSubJid = jid;
+          }
+        }
+        if ((chat.unread_count || 0) > 0) {
+          window.ipcRenderer.send('mark-read', jid);
+          chat.unread_count = 0;
+        }
       }
     }
 
@@ -541,7 +557,6 @@
             chats = (event.payload || []).filter(c => {
               return c.jid !== 'status@broadcast'
                 && !c.jid.endsWith('@broadcast')
-                && !c.jid.startsWith('124760277123144')
                 && (c.last_message || c.unread_count > 0 || c.is_pinned || c.is_group || c.is_channel || c.timestamp > 0);
             });
             if (chats.length > 0 && !currentJid) {
@@ -591,6 +606,10 @@
               }
               renderStrip();
             }
+            break;
+
+          case 'Error':
+            activeStatus.textContent = String(event.payload || 'Error');
             break;
 
           case 'Connected':

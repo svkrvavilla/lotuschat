@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -50,6 +50,8 @@ pub struct SavedChatState {
     pub messages: HashMap<String, Vec<ChatMessageItem>>,
     pub pushnames: HashMap<String, String>,
     pub lid_pn_map: HashMap<String, String>,
+    #[serde(default)]
+    pub self_jids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -72,6 +74,10 @@ pub enum WaCommand {
     SendMessage { to_jid: String, text: String },
     GetChats,
     GetMessages { chat_jid: String },
+    MarkRead { chat_jid: String },
+    SendTyping { chat_jid: String, state: String },
+    PresenceSubscribe { jid: String },
+    PresenceUnsubscribe { jid: String },
     Relink,
 }
 
@@ -94,6 +100,8 @@ pub struct WaEngineState {
     pub messages: HashMap<String, Vec<ChatMessageItem>>,
     pub pushnames: HashMap<String, String>,
     pub lid_pn_map: HashMap<String, String>,
+    /// Raw ids (phone number and LID) that refer to the user's own account.
+    pub self_jids: HashSet<String>,
 }
 
 pub struct WaManager {
@@ -111,16 +119,26 @@ fn get_cache_file() -> PathBuf {
     get_session_dir().join("chats_cache.json")
 }
 
+/// True when the JID refers to the user's own account (phone number or LID).
+fn is_self_chat(jid: &str, self_jids: &HashSet<String>) -> bool {
+    if self_jids.is_empty() {
+        return false;
+    }
+    let raw = jid.split('@').next().unwrap_or(jid);
+    !raw.is_empty() && self_jids.contains(raw)
+}
+
 fn load_disk_cache() -> SavedChatState {
     let cache_path = get_cache_file();
     if cache_path.exists() {
         if let Ok(data) = std::fs::read_to_string(&cache_path) {
             if let Ok(mut parsed) = serde_json::from_str::<SavedChatState>(&data) {
-                // Strictly exclude status@broadcast, self-LID, and all dead 0-message contact dumps
+                let self_set: HashSet<String> = parsed.self_jids.iter().cloned().collect();
+                // Strictly exclude status@broadcast, own chats, and all dead 0-message contact dumps
                 parsed.chats.retain(|c| {
                     if c.jid == "status@broadcast"
                         || c.jid.ends_with("@broadcast")
-                        || c.jid.starts_with("124760277123144")
+                        || is_self_chat(&c.jid, &self_set)
                     {
                         return false;
                     }
@@ -143,7 +161,7 @@ fn save_disk_cache(state: &WaEngineState) {
         .filter(|c| {
             c.jid != "status@broadcast"
                 && !c.jid.ends_with("@broadcast")
-                && !c.jid.starts_with("124760277123144")
+                && !is_self_chat(&c.jid, &state.self_jids)
                 && (c.last_message.is_some()
                     || c.unread_count > 0
                     || c.is_pinned
@@ -160,6 +178,7 @@ fn save_disk_cache(state: &WaEngineState) {
         messages: state.messages.clone(),
         pushnames: state.pushnames.clone(),
         lid_pn_map: state.lid_pn_map.clone(),
+        self_jids: state.self_jids.iter().cloned().collect(),
     };
     if let Ok(json) = serde_json::to_string_pretty(&to_save) {
         let _ = std::fs::write(cache_path, json);
@@ -451,13 +470,14 @@ impl WaManager {
         for (k, v) in cached.lid_pn_map {
             lid_map.insert(k, v);
         }
+        let self_set: HashSet<String> = cached.self_jids.iter().cloned().collect();
 
-        // Only retain real conversations (exclude status@broadcast, self-LID, and 0-message numbers)
+        // Only retain real conversations (exclude status@broadcast, own chats, and 0-message numbers)
         let mut chats_map = HashMap::new();
         for c in cached.chats {
             if c.jid == "status@broadcast"
                 || c.jid.ends_with("@broadcast")
-                || c.jid.starts_with("124760277123144")
+                || is_self_chat(&c.jid, &self_set)
             {
                 continue;
             }
@@ -476,6 +496,7 @@ impl WaManager {
             messages: cached.messages,
             pushnames: cached.pushnames,
             lid_pn_map: lid_map,
+            self_jids: self_set,
         }));
 
         let state_clone = state.clone();
@@ -643,6 +664,84 @@ impl WaManager {
                                         }));
                                     }
 
+                                    WaCommand::MarkRead { chat_jid } => {
+                                        if let Ok(jid) = chat_jid.parse::<Jid>() {
+                                            // Collect unread incoming message ids, grouped by sender
+                                            // (group read receipts must carry the sender as participant).
+                                            let mut by_sender: HashMap<String, Vec<String>> = HashMap::new();
+                                            {
+                                                let s = state_clone.read().await;
+                                                if let Some(ms) = s.messages.get(&chat_jid) {
+                                                    for m in ms {
+                                                        if !m.from_me && !m.id.is_empty() && m.status != "read" {
+                                                            by_sender.entry(m.sender_jid.clone()).or_default().push(m.id.clone());
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            let is_group = chat_jid.ends_with("@g.us");
+                                            for (sender, ids) in by_sender {
+                                                let refs: Vec<&str> = ids.iter().map(|s| s.as_str()).collect();
+                                                let sender_jid = if is_group { sender.parse::<Jid>().ok() } else { None };
+                                                if let Err(e) = client.mark_as_read(&jid, sender_jid.as_ref(), &refs).await {
+                                                    eprintln!("[Lotus WA] Failed to send read receipt: {:?}", e);
+                                                }
+                                            }
+
+                                            // Sync read state across the user's own devices (app-state action).
+                                            if let Err(e) = client.chat_actions().mark_chat_as_read(&jid, true, None).await {
+                                                eprintln!("[Lotus WA] Failed to sync chat read state: {:?}", e);
+                                            }
+
+                                            {
+                                                let mut s = state_clone.write().await;
+                                                if let Some(ms) = s.messages.get_mut(&chat_jid) {
+                                                    for m in ms.iter_mut() {
+                                                        if !m.from_me {
+                                                            m.status = "read".to_string();
+                                                        }
+                                                    }
+                                                }
+                                                if let Some(c) = s.chats.get_mut(&chat_jid) {
+                                                    c.unread_count = 0;
+                                                }
+                                                save_disk_cache(&s);
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::SendTyping { chat_jid, state } => {
+                                        if !chat_jid.ends_with("@newsletter") && !chat_jid.ends_with("@broadcast") {
+                                            if let Ok(jid) = chat_jid.parse::<Jid>() {
+                                                let res = match state.as_str() {
+                                                    "recording" => client.chatstate().send_recording(&jid).await,
+                                                    "typing" => client.chatstate().send_composing(&jid).await,
+                                                    _ => client.chatstate().send_paused(&jid).await,
+                                                };
+                                                if let Err(e) = res {
+                                                    eprintln!("[Lotus WA] Failed to send chat state: {:?}", e);
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::PresenceSubscribe { jid } => {
+                                        if let Ok(j) = jid.parse::<Jid>() {
+                                            if let Err(e) = client.presence().subscribe(j).await {
+                                                eprintln!("[Lotus WA] Presence subscribe failed: {:?}", e);
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::PresenceUnsubscribe { jid } => {
+                                        if let Ok(j) = jid.parse::<Jid>() {
+                                            if let Err(e) = client.presence().unsubscribe(&j).await {
+                                                eprintln!("[Lotus WA] Presence unsubscribe failed: {:?}", e);
+                                            }
+                                        }
+                                    }
+
                                     WaCommand::Relink => {
                                         println!("[Lotus WA] Relink initiated: aborting current session to start fresh pairing...");
                                         should_relink = true;
@@ -689,6 +788,20 @@ impl WaManager {
                                             s.is_connected = true;
                                             s.phone = pn_str.clone();
                                             s.push_name = name.clone();
+                                            // Track our own JIDs so self-chats are filtered dynamically
+                                            if let Some(p) = client.pn() {
+                                                let full = p.to_string();
+                                                let raw = full.split('@').next().unwrap_or(&full).to_string();
+                                                s.self_jids.insert(full);
+                                                s.self_jids.insert(raw);
+                                            }
+                                            if let Some(l) = client.lid() {
+                                                let full = l.to_string();
+                                                let raw = full.split('@').next().unwrap_or(&full).to_string();
+                                                s.self_jids.insert(full);
+                                                s.self_jids.insert(raw);
+                                            }
+                                            save_disk_cache(&s);
                                         }
                                         let ev = WaBackendEvent::Connected { phone: pn_str, push_name: name };
                                         let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
@@ -749,7 +862,7 @@ impl WaManager {
                                             if chat_jid.is_empty()
                                                 || chat_jid == "status@broadcast"
                                                 || chat_jid.ends_with("@broadcast")
-                                                || chat_jid.starts_with("124760277123144")
+                                                || is_self_chat(&chat_jid, &s.self_jids)
                                             {
                                                 continue;
                                             }
@@ -819,7 +932,7 @@ impl WaManager {
                                                             text,
                                                             timestamp: msg_ts,
                                                             from_me,
-                                                            status: if from_me { "delivered".to_string() } else { "read".to_string() },
+                                                            status: "delivered".to_string(),
                                                             media_type,
                                                             media_duration,
                                                             thumbnail_data,
@@ -887,12 +1000,15 @@ impl WaManager {
                                         for inbound in batch.messages.iter() {
                                             let chat_jid = inbound.info.source.chat.to_string();
 
-                                            // Filter out Status updates and self LID
-                                            if chat_jid == "status@broadcast"
-                                                || chat_jid.ends_with("@broadcast")
-                                                || chat_jid.starts_with("124760277123144")
+                                            // Filter out Status updates and own chats
                                             {
-                                                continue;
+                                                let s = state_clone.read().await;
+                                                if chat_jid == "status@broadcast"
+                                                    || chat_jid.ends_with("@broadcast")
+                                                    || is_self_chat(&chat_jid, &s.self_jids)
+                                                {
+                                                    continue;
+                                                }
                                             }
 
                                             let base = inbound.message.get_base_message();
@@ -908,6 +1024,11 @@ impl WaManager {
                                             let id = inbound.info.id.to_string();
 
                                             let mut s = state_clone.write().await;
+
+                                            // Skip duplicates (the same message can arrive live and via a late sync)
+                                            if s.messages.get(&chat_jid).is_some_and(|ms| ms.iter().any(|m| m.id == id)) {
+                                                continue;
+                                            }
 
                                             if !inbound.info.push_name.is_empty() {
                                                 s.pushnames.insert(sender_jid.clone(), inbound.info.push_name.to_string());
@@ -939,7 +1060,7 @@ impl WaManager {
                                                 text: text.clone(),
                                                 timestamp,
                                                 from_me,
-                                                status: if from_me { "delivered".to_string() } else { "read".to_string() },
+                                                status: "delivered".to_string(),
                                                 media_type,
                                                 media_duration,
                                                 thumbnail_data,
@@ -959,7 +1080,7 @@ impl WaManager {
                                                 avatar_url: None,
                                                 last_message: Some(text.clone()),
                                                 timestamp,
-                                                unread_count: if from_me { 0 } else { 1 },
+                                                unread_count: 0,
                                                 is_pinned: false,
                                                 is_online: false,
                                                 is_group,
@@ -1013,6 +1134,69 @@ impl WaManager {
                                         let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
                                     }
 
+                                    E::ServerAck(a) => {
+                                        // Single tick: server accepted the outgoing message stanza.
+                                        if a.class.as_deref() == Some("message") {
+                                            let status = if a.error.is_some() { "failed" } else { "sent" };
+                                            let ev = WaBackendEvent::MessageStatus {
+                                                id: a.id.clone(),
+                                                status: status.to_string(),
+                                            };
+                                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                        }
+                                    }
+
+                                    E::PairError(e) => {
+                                        let ev = WaBackendEvent::Error(format!("Pairing failed: {}", e.error));
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    E::PairingCodeError(e) => {
+                                        let ev = WaBackendEvent::Error(format!("Pairing code error: {}", e.error));
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    E::PairingQrCodesExhausted(_) => {
+                                        let ev = WaBackendEvent::Error("QR code expired — reconnecting for a fresh one…".to_string());
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    E::QrScannedWithoutMultidevice(_) => {
+                                        let ev = WaBackendEvent::Error("Phone scanned the QR but multi-device is disabled — enable 'Linked Devices' in WhatsApp and try again.".to_string());
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    E::ClientOutdated(_) => {
+                                        let ev = WaBackendEvent::Error("WhatsApp protocol version is outdated — the whatsapp-rust library needs an update.".to_string());
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    E::TemporaryBan(b) => {
+                                        let extra = b.message.clone().map(|m| format!(": {m}")).unwrap_or_default();
+                                        let ev = WaBackendEvent::Error(format!("Account temporarily banned for {:?}{extra}", b.expire));
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    E::ConnectFailure(f) => {
+                                        let extra = f.message.clone().map(|m| format!(": {m}")).unwrap_or_default();
+                                        let ev = WaBackendEvent::Error(format!("Connection failed ({:?}){extra}", f.reason));
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    E::StreamError(e) => {
+                                        let ev = WaBackendEvent::Error(format!("Stream error (code {}) — reconnecting…", e.code));
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
+                                    E::LoggedOut(l) => {
+                                        {
+                                            let mut s = state_clone.write().await;
+                                            s.is_connected = false;
+                                        }
+                                        let ev = WaBackendEvent::Error(format!("Logged out by WhatsApp ({:?}) — re-link your account.", l.reason));
+                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                    }
+
                                     _ => {}
                                 }
                             }
@@ -1027,7 +1211,8 @@ impl WaManager {
                         let _ = tokio::fs::remove_file(session_dir.join("session.db")).await;
                         let _ = tokio::fs::remove_file(session_dir.join("session.db-wal")).await;
                         let _ = tokio::fs::remove_file(session_dir.join("session.db-shm")).await;
-                        let _ = tokio::fs::remove_file(session_dir.join("chats_cache.json")).await;
+                        // Keep chats_cache.json: it keeps the UI populated while the fresh
+                        // session re-syncs, and is overwritten once HistorySync lands.
 
                         {
                             let mut s = state_clone.write().await;

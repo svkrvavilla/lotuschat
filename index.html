@@ -804,8 +804,40 @@
       color: var(--text-muted);
     }
     .msg-ticks {
-      color: var(--wa-blue-ticks);
+      color: #8f969c;
       display: inline-flex;
+    }
+    .msg-ticks.read {
+      color: var(--wa-blue-ticks);
+    }
+    .msg-ticks.failed {
+      color: #e5484d;
+      font-weight: 700;
+      font-size: 12px;
+    }
+    .lotus-toast {
+      position: fixed;
+      bottom: 84px;
+      left: 50%;
+      transform: translateX(-50%) translateY(8px);
+      background: rgba(28, 28, 32, 0.94);
+      color: #fff;
+      padding: 11px 18px;
+      border-radius: 14px;
+      font-size: 13px;
+      z-index: 99999;
+      opacity: 0;
+      transition: opacity .25s ease, transform .25s ease;
+      pointer-events: none;
+      max-width: 72%;
+      text-align: center;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    }
+    .lotus-toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
     }
 
     /* Tapback Reactions */
@@ -2259,14 +2291,37 @@
       return card;
     }
 
+    let lastSubscribedJid = null;
+    function canSendToBackend(jid) {
+      return typeof jid === 'string' && jid.includes('@') && !jid.includes('@newsletter') && !jid.includes('@broadcast');
+    }
+    function isDirectChatJid(jid) {
+      return canSendToBackend(jid) && !jid.includes('@g.us');
+    }
+
     function selectChat(chatId) {
       currentChatId = chatId;
       const chat = chatsStore.find(c => c.id === chatId);
       if (!chat) return;
 
+      const hadUnread = (chat.unread || 0) > 0;
       chat.unread = 0;
       savePersistedData();
       renderChatsList();
+
+      // Read receipts + presence subscription for real chats
+      if (window.ipcRenderer && isDirectChatJid(chatId)) {
+        if (hadUnread) {
+          window.ipcRenderer.send('mark-read', chatId);
+        }
+        if (lastSubscribedJid !== chatId) {
+          window.ipcRenderer.send('subscribe-presence', chatId);
+          if (lastSubscribedJid) {
+            window.ipcRenderer.send('unsubscribe-presence', lastSubscribedJid);
+          }
+          lastSubscribedJid = chatId;
+        }
+      }
 
       document.getElementById('active-chat-avatar').textContent = chat.avatarInitials;
       document.getElementById('active-chat-avatar').style.background = chat.avatarBg;
@@ -2418,7 +2473,7 @@
             ${contentHtml}
             <div class="msg-footer">
               <span>${msg.time || ''}</span>
-              ${msg.isMe ? '<span class="msg-ticks"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="18 6 9 17 4 12"/><polyline points="22 10 13 21 11 18"/></svg></span>' : ''}
+              ${msg.isMe ? renderTicks(msg.status || 'delivered') : ''}
             </div>
             ${tapbackHtml}
           </div>
@@ -2542,6 +2597,15 @@
       recordVisualizer.appendChild(vbar);
     }
 
+    // Outgoing typing indicator (composing → paused, debounced)
+    let typingTimer = null;
+    let typingActive = false;
+    function sendTypingState(state) {
+      if (window.ipcRenderer && canSendToBackend(currentChatId)) {
+        window.ipcRenderer.send('send-typing', currentChatId, state);
+      }
+    }
+
     function sendMessage() {
       const text = composerInput.value.trim();
       if (!text || !currentChatId) return;
@@ -2551,8 +2615,32 @@
 
       if (window.ipcRenderer) {
         window.ipcRenderer.send('send-message', currentChatId, text);
+        clearTimeout(typingTimer);
+        sendTypingState('paused');
+        typingActive = false;
       }
     }
+
+    composerInput.addEventListener('input', () => {
+      if (!canSendToBackend(currentChatId)) return;
+      if (composerInput.value.length === 0) {
+        clearTimeout(typingTimer);
+        if (typingActive) {
+          sendTypingState('paused');
+          typingActive = false;
+        }
+        return;
+      }
+      if (!typingActive) {
+        sendTypingState('typing');
+        typingActive = true;
+      }
+      clearTimeout(typingTimer);
+      typingTimer = setTimeout(() => {
+        sendTypingState('paused');
+        typingActive = false;
+      }, 2500);
+    });
 
     sendBtn.addEventListener('click', sendMessage);
     composerInput.addEventListener('keydown', (e) => {
@@ -2588,6 +2676,7 @@
       recordTimer.textContent = '0:00';
       recordStrip.style.display = 'flex';
       micBtn.classList.add('recording');
+      sendTypingState('recording');
 
       const vbars = recordVisualizer.querySelectorAll('.live-vis-bar');
       recordInterval = setInterval(() => {
@@ -2624,6 +2713,7 @@
       recordStrip.style.display = 'none';
       micBtn.classList.remove('recording');
       audioEngine.cancelMicrophoneRecording();
+      sendTypingState('paused');
     }
 
     async function stopAndSendRealVoice() {
@@ -2631,6 +2721,7 @@
       clearInterval(recordInterval);
       recordStrip.style.display = 'none';
       micBtn.classList.remove('recording');
+      sendTypingState('paused');
 
       const audioUrl = await audioEngine.stopMicrophoneRecording();
       audioEngine.playTone(880, 'sine', 0.12);
@@ -3051,6 +3142,31 @@
       };
     }
 
+    // Message status ticks (sent → single, delivered → double gray, read → double blue)
+    const STATUS_RANK = { sent: 1, delivered: 2, read: 3 };
+    function statusRank(s) {
+      return STATUS_RANK[s] || 0;
+    }
+    function renderTicks(status) {
+      const single = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="18 6 9 17 4 12"/></svg>';
+      const double = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="18 6 9 17 4 12"/><polyline points="22 10 13 21 11 18"/></svg>';
+      if (status === 'failed') return '<span class="msg-ticks failed">!</span>';
+      if (status === 'read') return `<span class="msg-ticks read">${double}</span>`;
+      if (status === 'delivered') return `<span class="msg-ticks">${double}</span>`;
+      return `<span class="msg-ticks">${single}</span>`;
+    }
+    function showToast(text) {
+      const t = document.createElement('div');
+      t.className = 'lotus-toast';
+      t.textContent = String(text);
+      document.body.appendChild(t);
+      setTimeout(() => t.classList.add('show'), 10);
+      setTimeout(() => {
+        t.classList.remove('show');
+        setTimeout(() => t.remove(), 300);
+      }, 6000);
+    }
+
     // WhatsApp Backend Real-Time Event Dispatcher
     if (window.ipcRenderer) {
       window.ipcRenderer.on('wa_event', (event) => {
@@ -3133,6 +3249,7 @@
                   id: m.id,
                   sender: m.sender_name,
                   text: m.text,
+                  status: m.status || (m.from_me ? 'delivered' : 'read'),
                   time: m.timestamp ? new Date(m.timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
                   isMe: m.from_me,
                   isVoice: m.media_type === 'audio',
@@ -3192,6 +3309,7 @@
               text: msg.text,
               time: timeStr,
               isMe: msg.from_me,
+              status: msg.status || (msg.from_me ? 'delivered' : 'read'),
               isVoice: msg.media_type === 'audio',
               media_type: msg.media_type,
               media_duration: msg.media_duration,
@@ -3205,6 +3323,54 @@
             renderChatsList(currentFilter);
             if (currentChatId === msg.chat_jid) {
               renderMessages(chat.messages);
+            }
+            break;
+
+          case 'MessageStatus':
+            if (event.payload && event.payload.id) {
+              const { id, status } = event.payload;
+              let touchedCurrent = false;
+              for (const c of chatsStore) {
+                const m = c.messages.find(x => x.id === id);
+                if (m) {
+                  if (status === 'failed' || statusRank(status) > statusRank(m.status || 'sent')) {
+                    m.status = status;
+                  }
+                  touchedCurrent = c.id === currentChatId;
+                  break;
+                }
+              }
+              if (touchedCurrent) {
+                const cc = chatsStore.find(x => x.id === currentChatId);
+                if (cc) renderMessages(cc.messages);
+              }
+            }
+            break;
+
+          case 'Presence':
+            if (event.payload && event.payload.jid) {
+              const pJid = event.payload.jid;
+              const pOnline = !!event.payload.is_online;
+              const pc = chatsStore.find(x => x.id === pJid);
+              if (pc) {
+                pc.online = pOnline;
+                if (pc.id === currentChatId) {
+                  document.getElementById('active-chat-status').innerHTML = pOnline
+                    ? '<span class="convo-status-dot"></span> online • end-to-end encrypted'
+                    : '<span class="convo-status-dot"></span> last seen recently • end-to-end encrypted';
+                }
+              }
+            }
+            break;
+
+          case 'Error':
+            if (event.payload) {
+              showToast(event.payload);
+              const qrModal = document.getElementById('modal-qr-pair');
+              if (qrModal && qrModal.classList.contains('active')) {
+                const statusEl = document.getElementById('qr-pair-status');
+                if (statusEl) statusEl.textContent = String(event.payload);
+              }
             }
             break;
 

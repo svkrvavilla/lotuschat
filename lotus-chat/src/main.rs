@@ -76,7 +76,7 @@ fn main() {
     let app_root = get_app_root();
     println!("Starting Lotus Chat Official WhatsApp Edition from root: {:?}", app_root);
 
-    let settings = load_settings();
+    let mut settings = load_settings();
     let server = HttpServer::start(app_root.clone());
     let port = server.port();
 
@@ -245,6 +245,7 @@ fn main() {
 
     let mut is_main_visible = true;
     let mut is_panel_visible = false;
+    let mut last_resize_save = std::time::Instant::now();
 
     println!("Lotus Chat running with Native WhatsApp protocol engine and OpenHoy menu bar panel...");
 
@@ -375,6 +376,38 @@ fn main() {
                                     });
                                 }
                             }
+                            "mark-read" => {
+                                if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::MarkRead {
+                                        chat_jid: chat_jid.to_string(),
+                                    });
+                                }
+                            }
+                            "send-typing" => {
+                                if let (Some(chat_jid), Some(state)) = (
+                                    msg.args.get(0).and_then(|v| v.as_str()),
+                                    msg.args.get(1).and_then(|v| v.as_str()),
+                                ) {
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::SendTyping {
+                                        chat_jid: chat_jid.to_string(),
+                                        state: state.to_string(),
+                                    });
+                                }
+                            }
+                            "subscribe-presence" => {
+                                if let Some(jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::PresenceSubscribe {
+                                        jid: jid.to_string(),
+                                    });
+                                }
+                            }
+                            "unsubscribe-presence" => {
+                                if let Some(jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::PresenceUnsubscribe {
+                                        jid: jid.to_string(),
+                                    });
+                                }
+                            }
                             "relink" => {
                                 let _ = wa_manager.cmd_tx.try_send(WaCommand::Relink);
                             }
@@ -467,6 +500,20 @@ fn main() {
                     }
                 }
             },
+
+            Event::WindowEvent { window_id, event: WindowEvent::Resized(size), .. } => {
+                // Persist main-window size (throttled) so restarts restore the last size.
+                if window_id == window.id() && last_resize_save.elapsed() >= std::time::Duration::from_millis(600) {
+                    let scale = window.scale_factor();
+                    let logical_w = size.width as f64 / scale;
+                    let logical_h = size.height as f64 / scale;
+                    if logical_w > 100.0 && logical_h > 100.0 {
+                        settings.window_size = (logical_w, logical_h);
+                        save_settings(&settings);
+                        last_resize_save = std::time::Instant::now();
+                    }
+                }
+            }
 
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
                 if window_id == window.id() {
