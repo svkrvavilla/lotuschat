@@ -8,7 +8,8 @@ use whatsapp_rust::prelude::*;
 use whatsapp_rust::download::{DownloadLimits, DownloadParams, MediaType};
 use whatsapp_rust::features::{
     GroupCreateOptions, GroupParticipantOptions, MediaReuploadRequest, ProfilePictureRequest,
-    ProfilePictureTarget, ProfilePictureType, TextStatusExpiry,
+    ProfilePictureTarget, ProfilePictureType, StatusPrivacySetting, StatusSendOptions,
+    TextStatusExpiry,
 };
 use whatsapp_rust::media::{self, AudioOptions, DocumentOptions, ImageOptions, VideoOptions};
 use whatsapp_rust::pair_code::PairCodeOptions;
@@ -71,6 +72,15 @@ pub struct ReactionEntry {
     pub from_me: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct StatusPost {
+    pub sender: String,
+    pub name: String,
+    pub text: String,
+    pub thumbnail: Option<String>,
+    pub timestamp: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SavedChatState {
     pub chats: Vec<ChatContact>,
@@ -94,6 +104,8 @@ pub enum WaBackendEvent {
     MessageRevoked { chat_jid: String, msg_id: String },
     MessageEdited { chat_jid: String, msg_id: String, text: String },
     MessageStarred { chat_jid: String, msg_id: String, starred: bool },
+    StatusPost { sender: String, name: String, text: String, thumbnail: Option<String>, timestamp: u64 },
+    Toast { text: String },
     Connected { phone: Option<String>, push_name: Option<String> },
     Disconnected { reason: String },
     ChatList(Vec<ChatContact>),
@@ -142,6 +154,9 @@ pub enum WaCommand {
     CreatePoll { chat_jid: String, name: String, options_csv: String },
     CreateGroup { name: String, participants_csv: String },
     SetAbout { text: String },
+    PostTextStatus { text: String },
+    SendSticker { chat_jid: String, data_b64: String },
+    ExportChat { chat_jid: String },
     RevokeMessage { chat_jid: String, msg_id: String },
     EditMessage { chat_jid: String, msg_id: String, new_text: String },
     Relink,
@@ -174,6 +189,8 @@ pub struct WaEngineState {
     pub media_blobs: HashMap<String, Arc<wa::Message>>,
     /// Persisted download parameters per message id (survives restarts).
     pub media_params: HashMap<String, StoredMediaParams>,
+    /// Recent status/story posts (most recent first, session-scoped).
+    pub statuses: Vec<StatusPost>,
 }
 
 pub struct WaManager {
@@ -1028,6 +1045,7 @@ impl WaManager {
             on_demand_requested: HashSet::new(),
             media_blobs: HashMap::new(),
             media_params: cached.media_params,
+            statuses: Vec::new(),
         }));
 
         let state_clone = state.clone();
@@ -1585,6 +1603,187 @@ impl WaManager {
                                                         let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Reaction target invalid: {}", e))));
                                                     }
                                                 }
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::PostTextStatus { text } => {
+                                        let recipients: Vec<Jid> = {
+                                            let s = state_clone.read().await;
+                                            let mut v: Vec<(String, u64)> = s
+                                                .chats
+                                                .values()
+                                                .filter(|c| !c.is_group && !c.is_channel && !c.jid.ends_with("@broadcast"))
+                                                .filter(|c| !is_self_chat(&c.jid, &s.self_jids))
+                                                .map(|c| (c.jid.clone(), c.timestamp))
+                                                .collect();
+                                            v.sort_by(|a, b| b.1.cmp(&a.1));
+                                            v.into_iter()
+                                                .take(30)
+                                                .filter_map(|(j, _)| j.parse::<Jid>().ok())
+                                                .collect()
+                                        };
+                                        if recipients.is_empty() {
+                                            let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(
+                                                "No contacts to share the status with yet".to_string(),
+                                            )));
+                                        } else {
+                                                let options = StatusSendOptions::default().with_privacy(StatusPrivacySetting::AllowList);
+                                            match client
+                                                .status()
+                                                .send_text(
+                                                    &text,
+                                                    0xFF075E54,
+                                                    wa::message::extended_text_message::FontType::System,
+                                                    &recipients,
+                                                    options,
+                                                )
+                                                .await
+                                            {
+                                                Ok(_) => {
+                                                    println!("[Lotus WA] Text status posted to {} recipients", recipients.len());
+                                                    let ev = WaBackendEvent::Toast {
+                                                        text: format!("Status posted to {} contacts", recipients.len()),
+                                                    };
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                                }
+                                                Err(e) => {
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Status post failed: {}", e))));
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::SendSticker { chat_jid, data_b64 } => {
+                                        use base64::Engine;
+                                        match (
+                                            chat_jid.parse::<Jid>(),
+                                            base64::engine::general_purpose::STANDARD.decode(&data_b64),
+                                        ) {
+                                            (Ok(jid), Ok(bytes)) => {
+                                                let webp = image::load_from_memory(&bytes).ok().and_then(|img| {
+                                                    let resized = img.resize(512, 512, image::imageops::FilterType::Lanczos3);
+                                                    let mut out = std::io::Cursor::new(Vec::new());
+                                                    resized
+                                                        .write_to(&mut out, image::ImageFormat::WebP)
+                                                        .ok()
+                                                        .map(|_| out.into_inner())
+                                                });
+                                                match webp {
+                                                    Some(webp_bytes) => {
+                                                        match client.upload(webp_bytes, MediaType::Sticker, UploadOptions::default()).await {
+                                                            Ok(upload) => {
+                                                                let mut proto = wa::Message::default();
+                                                                proto.sticker_message = buffa::MessageField::some({
+                                                                    let mut st = wa::message::StickerMessage::default();
+                                                                    st.url = Some(upload.url);
+                                                                    st.direct_path = Some(upload.direct_path);
+                                                                    st.media_key = Some(upload.media_key.to_vec());
+                                                                    st.file_sha256 = Some(upload.file_sha256.to_vec());
+                                                                    st.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
+                                                                    st.file_length = Some(upload.file_length);
+                                                                    st.media_key_timestamp = Some(upload.media_key_timestamp);
+                                                                    st.mimetype = Some("image/webp".to_string());
+                                                                    st.is_animated = Some(false);
+                                                                    st
+                                                                });
+                                                                match client.send_message(jid, proto.clone()).await {
+                                                                    Ok(send_res) => {
+                                                                        let msg_id = send_res.message_id.to_string();
+                                                                        let now = SystemTime::now()
+                                                                            .duration_since(UNIX_EPOCH)
+                                                                            .unwrap_or_default()
+                                                                            .as_secs();
+                                                                        let item = ChatMessageItem {
+                                                                            id: msg_id.clone(),
+                                                                            chat_jid: chat_jid.clone(),
+                                                                            sender_jid: "me".to_string(),
+                                                                            sender_name: "You".to_string(),
+                                                                            text: "💟 Sticker".to_string(),
+                                                                            timestamp: now,
+                                                                            from_me: true,
+                                                                            status: "sent".to_string(),
+                                                                            media_type: Some("sticker".to_string()),
+                                                                            media_duration: None,
+                                                                            thumbnail_data: None,
+                                                                            file_name: None,
+                                                                            file_size: None,
+                                                                            media_url: None,
+                                                                            reactions: Vec::new(),
+                                                                            starred: false,
+                                                                        };
+                                                                        {
+                                                                            let mut s = state_clone.write().await;
+                                                                            s.media_blobs.insert(msg_id.clone(), Arc::new(proto));
+                                                                            s.messages.entry(chat_jid.clone()).or_default().push(item.clone());
+                                                                            if let Some(c) = s.chats.get_mut(&chat_jid) {
+                                                                                c.last_message = Some(item.text.clone());
+                                                                                c.timestamp = now;
+                                                                            }
+                                                                            save_disk_cache(&s);
+                                                                        }
+                                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::NewMessage(item)));
+                                                                    }
+                                                                    Err(e) => {
+                                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Sticker send failed: {}", e))));
+                                                                    }
+                                                                }
+                                                            }
+                                                            Err(e) => {
+                                                                let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Sticker upload failed: {}", e))));
+                                                            }
+                                                        }
+                                                    }
+                                                    None => {
+                                                        let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(
+                                                            "Sticker conversion failed — attach a PNG or JPEG".to_string(),
+                                                        )));
+                                                    }
+                                                }
+                                            }
+                                            _ => {
+                                                let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(
+                                                    "Could not read the sticker image".to_string(),
+                                                )));
+                                            }
+                                        }
+                                    }
+
+                                    WaCommand::ExportChat { chat_jid } => {
+                                        let (name, msgs) = {
+                                            let s = state_clone.read().await;
+                                            let name = s
+                                                .chats
+                                                .get(&chat_jid)
+                                                .map(|c| c.name.clone())
+                                                .unwrap_or_else(|| chat_jid.clone());
+                                            let msgs = s.messages.get(&chat_jid).cloned().unwrap_or_default();
+                                            (name, msgs)
+                                        };
+                                        let mut out = format!(
+                                            "Lotus Chat export\nChat: {}\nJID: {}\nMessages: {}\n\n",
+                                            name,
+                                            chat_jid,
+                                            msgs.len()
+                                        );
+                                        for m in &msgs {
+                                            let who = if m.from_me { "Me".to_string() } else { m.sender_name.clone() };
+                                            out.push_str(&format!("[{}] {}: {}\n", m.timestamp, who, m.text));
+                                        }
+                                        let filename = format!("Lotus-Chat-{}.txt", sanitize_filename_part(&name));
+                                        let dir = dirs::download_dir().unwrap_or_else(|| {
+                                            dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+                                        });
+                                        let path = dir.join(&filename);
+                                        match std::fs::write(&path, out) {
+                                            Ok(_) => {
+                                                let ev = WaBackendEvent::Toast {
+                                                    text: format!("Exported to {}", path.display()),
+                                                };
+                                                let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                            }
+                                            Err(e) => {
+                                                let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(WaBackendEvent::Error(format!("Export failed: {}", e))));
                                             }
                                         }
                                     }
@@ -2472,11 +2671,42 @@ impl WaManager {
                                         for inbound in batch.messages.iter() {
                                             let chat_jid = inbound.info.source.chat.to_string();
 
-                                            // Filter out Status updates and own chats
+                                            // Status posts land on status@broadcast — collect them
+                                            if chat_jid == "status@broadcast" {
+                                                let (t, _, _, thumb, _, _) = parse_message_payload(&inbound.message.get_base_message());
+                                                if !t.trim().is_empty() || thumb.is_some() {
+                                                    let sender = inbound.info.source.sender.to_string();
+                                                    let name = inbound.info.push_name.trim().to_string();
+                                                    let ts = inbound.info.timestamp.timestamp() as u64;
+                                                    let post = StatusPost {
+                                                        sender: sender.clone(),
+                                                        name: name,
+                                                        text: t,
+                                                        thumbnail: thumb,
+                                                        timestamp: ts,
+                                                    };
+                                                    {
+                                                        let mut s = state_clone.write().await;
+                                                        s.statuses.insert(0, post.clone());
+                                                        if s.statuses.len() > 100 {
+                                                            s.statuses.truncate(100);
+                                                        }
+                                                    }
+                                                    let ev = WaBackendEvent::StatusPost {
+                                                        sender: post.sender,
+                                                        name: post.name,
+                                                        text: post.text,
+                                                        thumbnail: post.thumbnail,
+                                                        timestamp: post.timestamp,
+                                                    };
+                                                    let _ = app_event_proxy.send_event(crate::UserAppEvent::WaEvent(ev));
+                                                }
+                                                continue;
+                                            }
+                                            // Filter out other broadcast traffic and own chats
                                             {
                                                 let s = state_clone.read().await;
-                                                if chat_jid == "status@broadcast"
-                                                    || chat_jid.ends_with("@broadcast")
+                                                if chat_jid.ends_with("@broadcast")
                                                     || is_self_chat(&chat_jid, &s.self_jids)
                                                 {
                                                     continue;

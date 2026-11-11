@@ -1854,6 +1854,12 @@
                 </div>
                 Photos & Images
               </div>
+              <div class="popover-item" id="opt-attach-sticker">
+                <div class="popover-item-icon" style="background: #f59e0b;">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22a10 10 0 1 1 10-10c0 5.5-4.5 10-10 10z"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+                </div>
+                Send as Sticker
+              </div>
               <div class="popover-item" id="opt-attach-poll">
                 <div class="popover-item-icon" style="background: #10b981;">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
@@ -1975,6 +1981,17 @@
       <button class="modal-close-btn" onclick="document.getElementById('modal-forward').classList.remove('active')">✕</button>
       <h2 style="font-size: 18px; font-weight: 700;">Forward to…</h2>
       <div id="forward-list"></div>
+    </div>
+  </div>
+
+  <div class="spatial-modal-overlay" id="modal-status">
+    <div class="spatial-modal-card" style="max-width: 460px; max-height: 80vh; overflow-y: auto;">
+      <button class="modal-close-btn" onclick="document.getElementById('modal-status').classList.remove('active')">✕</button>
+      <h2 style="font-size: 18px; font-weight: 700;">Status</h2>
+      <textarea class="modal-input" id="status-text-input" rows="2" placeholder="Post a text status to your contacts…" style="resize: vertical;"></textarea>
+      <button class="modal-submit-btn" id="btn-post-status">Post Status</button>
+      <div style="margin: 14px 0 8px; font-size: 12px; font-weight: 700; color: var(--text-muted);">RECENT UPDATES</div>
+      <div id="status-list" style="display: flex; flex-direction: column; gap: 8px;"><div style="font-size: 12.5px; color: var(--text-muted);">Waiting for status updates from your contacts…</div></div>
     </div>
   </div>
 
@@ -2766,6 +2783,7 @@
         [chat.archived ? '📤 Unarchive' : '📥 Archive', () => window.ipcRenderer && window.ipcRenderer.send('archive-chat', chat.id, !chat.archived)],
         ['📬 Mark as unread', () => window.ipcRenderer && window.ipcRenderer.send('mark-unread', chat.id)],
         ['🗑 Delete chat', () => { if (confirm('Delete this chat everywhere?')) window.ipcRenderer && window.ipcRenderer.send('delete-chat-server', chat.id); }],
+        ['📄 Export chat (txt)', () => window.ipcRenderer && window.ipcRenderer.send('export-chat', chat.id)],
       ];
       items.forEach(([label, fn]) => {
         const it = document.createElement('div');
@@ -3061,6 +3079,45 @@
         document.getElementById('poll-options').value = '';
       }
     };
+    // Status: post + view
+    let statusStore = [];
+    function renderStatusList() {
+      const list = document.getElementById('status-list');
+      if (!list) return;
+      if (statusStore.length === 0) {
+        list.innerHTML = '<div style="font-size: 12.5px; color: var(--text-muted);">Waiting for status updates from your contacts…</div>';
+        return;
+      }
+      list.innerHTML = statusStore
+        .map(s => {
+          const when = new Date(s.timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const media = s.thumbnail ? `<img src="${s.thumbnail}" style="width: 44px; height: 44px; object-fit: cover; border-radius: 10px;" />` : '';
+          return `<div style="display:flex; gap:10px; align-items:center; padding:8px 10px; border-radius:12px; background:rgba(255,255,255,0.05);"><div style="flex:1; min-width:0;"><div style="font-size:13px; font-weight:700;">${escapeHtml(s.name || s.sender)}</div><div style="font-size:12px; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(s.text || '')}</div></div>${media}<span style="font-size:11px; color:var(--text-muted);">${when}</span></div>`;
+        })
+        .join('');
+    }
+    document.getElementById('tab-status').onclick = () => {
+      document.getElementById('modal-status').classList.add('active');
+      renderStatusList();
+    };
+    document.getElementById('btn-post-status').onclick = () => {
+      const t = document.getElementById('status-text-input').value.trim();
+      if (!t) return;
+      if (window.ipcRenderer) {
+        window.ipcRenderer.send('post-status', t);
+        document.getElementById('status-text-input').value = '';
+        showToast('Posting status…');
+      }
+    };
+
+    // Sticker sending via image picker
+    let stickerPending = false;
+    document.getElementById('opt-attach-sticker').onclick = () => {
+      stickerPending = true;
+      filePicker.accept = 'image/*';
+      filePicker.click();
+      attachPopover.classList.remove('active');
+    };
     document.getElementById('opt-attach-photo').onclick = () => {
       currentAttachmentType = 'photo';
       filePicker.accept = 'image/*';
@@ -3087,6 +3144,14 @@
       const reader = new FileReader();
       reader.onload = () => {
         const b64 = String(reader.result).split(',')[1] || '';
+        if (stickerPending) {
+          stickerPending = false;
+          if (window.ipcRenderer) {
+            window.ipcRenderer.send('send-sticker', currentChatId, b64);
+            showToast('Sending sticker…');
+          }
+          return;
+        }
         const mime = file.type || 'application/octet-stream';
         const kind = mime.startsWith('image/') ? 'image'
           : mime.startsWith('video/') ? 'video'
@@ -3731,6 +3796,18 @@
                 }
               }
             }
+            break;
+
+          case 'StatusPost':
+            if (event.payload) {
+              statusStore.unshift(event.payload);
+              if (statusStore.length > 100) statusStore.length = 100;
+              renderStatusList();
+            }
+            break;
+
+          case 'Toast':
+            if (event.payload) showToast(event.payload);
             break;
 
           case 'Typing':

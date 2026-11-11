@@ -126,3 +126,12 @@ Lotus Chat running with Native WhatsApp protocol engine and OpenHoy menu bar pan
 [Lotus WA] Group metadata fetch failed for 120363296536663791@g.us: Iq(ServerError { code: 404, text: item-not-found, error_type: None, backoff: None, response: <iq from=120363296536663791@g.us type=error id=id#7a2629f8bde20e51 attrs=3 children=1[<error code=404 text=item-not-found attrs=2 body=none>]> })
 [Lotus WA] Group metadata fetch failed for 120363046676999671@g.us: Iq(ServerError { code: 403, text: forbidden, error_type: None, backoff: None, response: <iq from=120363046676999671@g.us type=error id=id#d87559cc156944aa attrs=3 children=1[<error code=403 text=forbidden attrs=2 body=none>]> })
 [Lotus WA] Group metadata backfill complete
+Starting Lotus Chat Official WhatsApp Edition from root: "/Volumes/APFS X9/antigravity/Lotus/Lotus Chat/Lotus Chat.app/Contents/Resources"
+[Lotus WA] Initializing session database at "/Users/saivinaykumarreddyvavilla/.lotus_chat/session.db"
+Lotus Chat running with Native WhatsApp protocol engine and OpenHoy menu bar panel...
+[Lotus WA] Connected as Some("~~") (Some("919121669562:12@s.whatsapp.net"))
+[Lotus WA] Avatar backfill complete
+[Lotus WA] Group metadata fetch failed for 120363048113880731@g.us: Iq(ServerError { code: 404, text: item-not-found, error_type: None, backoff: None, response: <iq from=120363048113880731@g.us type=error id=id#d6bec75bf6bedbac attrs=3 children=1[<error code=404 text=item-not-found attrs=2 body=none>]> })
+[Lotus WA] Group metadata fetch failed for 120363296536663791@g.us: Iq(ServerError { code: 404, text: item-not-found, error_type: None, backoff: None, response: <iq from=120363296536663791@g.us type=error id=id#b03598b8ac3f7f3d attrs=3 children=1[<error code=404 text=item-not-found attrs=2 body=none>]> })
+[Lotus WA] Group metadata fetch failed for 120363046676999671@g.us: Iq(ServerError { code: 403, text: forbidden, error_type: None, backoff: None, response: <iq from=120363046676999671@g.us type=error id=id#36534c74475b0aac attrs=3 children=1[<error code=403 text=forbidden attrs=2 body=none>]> })
+[Lotus WA] Group metadata backfill complete

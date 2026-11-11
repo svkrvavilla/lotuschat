@@ -484,6 +484,26 @@ fn main() {
                                     });
                                 }
                             }
+                            "post-status" => {
+                                let text = msg.args.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                let _ = wa_manager.cmd_tx.try_send(WaCommand::PostTextStatus { text });
+                            }
+                            "send-sticker" => {
+                                if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let data_b64 = msg.args.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::SendSticker {
+                                        chat_jid: chat_jid.to_string(),
+                                        data_b64,
+                                    });
+                                }
+                            }
+                            "export-chat" => {
+                                if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::ExportChat {
+                                        chat_jid: chat_jid.to_string(),
+                                    });
+                                }
+                            }
                             "send-reply" => {
                                 if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
                                     let arg = |i: usize| {
