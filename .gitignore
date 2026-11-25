@@ -8,3 +8,8 @@ Lotus Chat.app/
 .freebuff/
 .zwork/
 .DS_Store
+**/.DS_Store
+
+# Runtime logs
+lotus.log
+*.log

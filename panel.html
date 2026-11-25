@@ -197,6 +197,77 @@
       border: 1.5px solid #1a1c22;
     }
 
+    .strip-pin-badge {
+      position: absolute;
+      bottom: -2px;
+      right: -2px;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.92);
+      color: #128C7E;
+      font-size: 8.5px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 1.5px solid #1a1c22;
+      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35);
+    }
+
+    .strip-muted-dot {
+      position: absolute;
+      bottom: -2px;
+      left: -2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: rgba(30, 32, 38, 0.92);
+      color: rgba(255, 255, 255, 0.72);
+      font-size: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+    }
+
+    .strip-avatar img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border-radius: 50%;
+    }
+
+    .panel-toast {
+      position: fixed;
+      bottom: 66px;
+      left: 50%;
+      transform: translateX(-50%) translateY(6px);
+      background: rgba(18, 20, 26, 0.95);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #fff;
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 7px 12px;
+      border-radius: 12px;
+      max-width: calc(100% - 36px);
+      text-align: center;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      z-index: 50;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
+    }
+
+    .panel-toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .panel-toast.error {
+      border-color: rgba(255, 75, 75, 0.55);
+      color: #ffb4b4;
+    }
+
     .strip-label {
       font-size: 10px;
       color: rgba(255, 255, 255, 0.65);
@@ -331,16 +402,16 @@
           <div class="online-indicator"></div>
         </div>
         <div class="header-meta">
-          <span class="header-name" id="active-name">WhatsApp</span>
+          <span class="header-name" id="active-name">Lotus Chat</span>
           <span class="header-sub">
             <span>🔒</span>
-            <span id="active-status">End-to-End Encrypted</span>
+            <span id="active-status">WhatsApp • End-to-End Encrypted</span>
           </span>
         </div>
       </div>
       <div class="header-actions">
         <!-- Expand to full VisionOS Window button -->
-        <button class="action-btn" id="btn-expand" title="Expand to VisionOS Window">
+        <button class="action-btn" id="btn-expand" title="Open Main Lotus Chat Window">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
             <polyline points="15 3 21 3 21 9"></polyline>
             <polyline points="9 21 3 21 3 15"></polyline>
@@ -360,19 +431,19 @@
 
     <!-- OpenHoy Avatar Strip -->
     <div class="avatar-strip" id="avatar-strip">
-      <!-- Populated dynamically from WhatsApp chats -->
+      <!-- Populated dynamically from active (non-archived) WhatsApp chats -->
     </div>
 
     <!-- Message Thread -->
     <div class="message-container" id="message-container">
       <div class="empty-state" id="empty-state">
-        Loading WhatsApp conversations...
+        Loading conversations...
       </div>
     </div>
 
     <!-- Composer Bar -->
     <div class="composer-bar">
-      <input type="text" class="composer-input-pill" id="composer-input" placeholder="Reply on WhatsApp..." autocomplete="off">
+      <input type="text" class="composer-input-pill" id="composer-input" placeholder="Reply on Lotus Chat..." autocomplete="off">
       <button class="btn-send" id="btn-send" title="Send Message">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
           <line x1="22" y1="2" x2="11" y2="13"></line>
@@ -382,10 +453,14 @@
     </div>
   </div>
 
+  <div class="panel-toast" id="panel-toast"></div>
+
   <script>
     let chats = [];
     let currentJid = null;
     let messagesMap = {};
+    let contactsMap = {};
+    let toastTimer = null;
 
     const activeAvatar = document.getElementById('active-avatar');
     const activeInitials = document.getElementById('active-initials');
@@ -397,6 +472,31 @@
     const btnSend = document.getElementById('btn-send');
     const btnExpand = document.getElementById('btn-expand');
     const btnClose = document.getElementById('btn-close');
+    const panelToast = document.getElementById('panel-toast');
+
+    function showPanelToast(text, isError = false) {
+      if (!panelToast || !text) return;
+      panelToast.textContent = String(text);
+      panelToast.classList.toggle('error', !!isError);
+      panelToast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        panelToast.classList.remove('show');
+      }, 3600);
+    }
+
+    function resolveDisplayName(jid, fallbackName) {
+      const contact = jid ? contactsMap[jid] : null;
+      if (contact && contact.name) return contact.name;
+      if (fallbackName && String(fallbackName).trim()) return String(fallbackName).trim();
+      return jid ? String(jid).split('@')[0] : 'WhatsApp';
+    }
+
+    function getInitials(name) {
+      const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+      if (parts.length === 0) return 'WA';
+      return parts.map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'WA';
+    }
 
     btnExpand.onclick = () => {
       if (window.ipcRenderer) {
@@ -412,41 +512,73 @@
 
     function renderStrip() {
       avatarStrip.innerHTML = '';
-      if (chats.length === 0) {
+      const visibleChats = chats.filter(c => !c.archived);
+      if (visibleChats.length === 0) {
         avatarStrip.style.display = 'none';
         return;
       }
       avatarStrip.style.display = 'flex';
 
-      chats.forEach(chat => {
+      const sorted = [...visibleChats].sort((a, b) => {
+        if (!!a.is_pinned !== !!b.is_pinned) return a.is_pinned ? -1 : 1;
+        return (b.timestamp || 0) - (a.timestamp || 0);
+      });
+
+      const visibleStrip = sorted.slice(0, 80);
+      if (currentJid && !visibleStrip.some(c => c.jid === currentJid)) {
+        const cur = sorted.find(c => c.jid === currentJid);
+        if (cur) visibleStrip.push(cur);
+      }
+
+      const frag = document.createDocumentFragment();
+      visibleStrip.forEach(chat => {
+        const displayName = resolveDisplayName(chat.jid, chat.name);
         const item = document.createElement('div');
         item.className = 'strip-item' + (chat.jid === currentJid ? ' active' : '');
-        const initials = chat.name.split(' ').map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'W';
+        item.title = displayName + (chat.is_pinned ? ' • Pinned' : '') + (chat.muted ? ' • Muted' : '');
+        const initials = getInitials(displayName);
+        const unreadBadge = chat.unread_count > 0
+          ? `<div class="strip-badge">${chat.unread_count > 99 ? '99+' : chat.unread_count}</div>`
+          : '';
+        const pinBadge = chat.is_pinned
+          ? `<div class="strip-pin-badge" title="Pinned">📌</div>`
+          : '';
+        const mutedDot = chat.muted
+          ? `<div class="strip-muted-dot" title="Muted">🔇</div>`
+          : '';
+        const avatarInner = chat.avatar_url
+          ? `<img src="${escapeHtml(chat.avatar_url)}" alt="" onerror="this.remove()" />`
+          : `<span>${escapeHtml(initials)}</span>`;
 
         item.innerHTML = `
           <div class="strip-avatar">
-            <span>${initials}</span>
-            ${chat.unread_count > 0 ? `<div class="strip-badge">${chat.unread_count}</div>` : ''}
+            ${avatarInner}
+            ${unreadBadge}
+            ${pinBadge}
+            ${mutedDot}
           </div>
-          <div class="strip-label">${chat.name.split(' ')[0]}</div>
+          <div class="strip-label">${escapeHtml(displayName.split(' ')[0])}</div>
         `;
 
         item.onclick = () => selectChat(chat.jid);
-        avatarStrip.appendChild(item);
+        frag.appendChild(item);
       });
+      avatarStrip.appendChild(frag);
     }
 
     let lastSubJid = null;
 
     function selectChat(jid) {
       currentJid = jid;
-      const chat = chats.find(c => c.jid === jid);
+      const chat = chats.find(c => c.jid === jid && !c.archived);
       if (!chat) return;
 
-      activeName.textContent = chat.name;
-      const initials = chat.name.split(' ').map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'W';
-      activeInitials.textContent = initials;
-      activeStatus.textContent = chat.is_online ? 'online' : 'WhatsApp • end-to-end encrypted';
+      const displayName = resolveDisplayName(chat.jid, chat.name);
+      activeName.textContent = displayName;
+      activeInitials.textContent = getInitials(displayName);
+      activeStatus.textContent = chat.is_online
+        ? 'online • end-to-end encrypted'
+        : (chat.muted ? 'muted • end-to-end encrypted' : 'WhatsApp • end-to-end encrypted');
 
       renderStrip();
       renderMessages();
@@ -466,8 +598,16 @@
         if ((chat.unread_count || 0) > 0) {
           window.ipcRenderer.send('mark-read', jid);
           chat.unread_count = 0;
+          renderStrip();
         }
       }
+    }
+
+    function renderTicks(status) {
+      if (status === 'failed') return '<span class="message-ticks" style="color:#ff6b6b;">!</span>';
+      if (status === 'read') return '<span class="message-ticks">✓✓</span>';
+      if (status === 'delivered') return '<span class="message-ticks" style="color:rgba(255,255,255,0.55);">✓✓</span>';
+      return '<span class="message-ticks" style="color:rgba(255,255,255,0.55);">✓</span>';
     }
 
     function renderMessages() {
@@ -477,14 +617,16 @@
       }
 
       const rawMsgs = messagesMap[currentJid] || [];
-      const msgs = rawMsgs.filter(m => (m.text && m.text.trim()) || m.media_type);
+      const msgs = rawMsgs.filter(m => (m.text && m.text.trim()) || m.media_type || m.thumbnail_data);
       if (msgs.length === 0) {
         messageContainer.innerHTML = `<div class="empty-state">No recent messages.<br>Say hi!</div>`;
         return;
       }
 
       messageContainer.innerHTML = '';
+      const isGroup = currentJid.includes('@g.us');
 
+      const frag = document.createDocumentFragment();
       msgs.forEach(m => {
         const bubble = document.createElement('div');
         bubble.className = `message-bubble ${m.from_me ? 'outgoing' : 'incoming'}`;
@@ -493,13 +635,15 @@
         if (m.media_type === 'audio') displayText = '🎤 Voice note';
         else if (m.media_type === 'image' && !displayText) displayText = '📷 Photo';
         else if (m.media_type === 'video' && !displayText) displayText = '🎥 Video';
-        else if (m.media_type === 'document' && !displayText) displayText = '📄 Document';
+        else if (m.media_type === 'document' && !displayText) displayText = m.file_name ? `📄 ${m.file_name}` : '📄 Document';
+        else if (m.media_type === 'call') displayText = `📞 ${displayText || 'Call'}`;
 
         let mediaHtml = '';
-        if (m.thumbnail_data) {
+        if (m.thumbnail_data || (m.media_type === 'image' && m.media_url)) {
+          const imgSrc = m.media_url || m.thumbnail_data;
           mediaHtml = `
             <div style="margin-bottom:6px; border-radius:12px; overflow:hidden; position:relative; background:rgba(0,0,0,0.25);">
-              <img src="${m.thumbnail_data}" style="width:100%; max-height:160px; object-fit:cover; display:block; border-radius:12px;" />
+              <img src="${imgSrc}" style="width:100%; max-height:160px; object-fit:cover; display:block; border-radius:12px;" />
               ${m.media_type === 'video' ? `
                 <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,0.2);">
                   <div style="background:rgba(0,0,0,0.65); border:1px solid rgba(255,255,255,0.25); border-radius:14px; padding:3px 8px; font-size:11px; font-weight:600; display:flex; align-items:center; gap:4px; color:#fff;">
@@ -511,30 +655,47 @@
           `;
         }
 
+        const senderLabel = isGroup && !m.from_me
+          ? `<div style="font-size:10.5px; font-weight:700; color:#25D366; margin-bottom:2px;">${escapeHtml(resolveDisplayName(m.sender_jid, m.sender_name))}</div>`
+          : '';
+
         bubble.innerHTML = `
+          ${senderLabel}
           ${mediaHtml}
           ${displayText && displayText !== '📷 Photo' && displayText !== '🎥 Video' ? `<div>${escapeHtml(displayText)}</div>` : ''}
           <div class="message-meta">
             <span>${timeStr}</span>
-            ${m.from_me ? `<span class="message-ticks">✓✓</span>` : ''}
+            ${m.from_me ? renderTicks(m.status || 'delivered') : ''}
           </div>
         `;
-        messageContainer.appendChild(bubble);
+        frag.appendChild(bubble);
       });
+      messageContainer.appendChild(frag);
 
       messageContainer.scrollTop = messageContainer.scrollHeight;
     }
 
     function escapeHtml(str) {
-      return (str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
     }
 
     function sendMessage() {
       const text = composerInput.value.trim();
-      if (!text || !currentJid) return;
+      if (!text) return;
+      if (!currentJid) {
+        showPanelToast('Select a conversation first', true);
+        return;
+      }
 
       if (window.ipcRenderer) {
         window.ipcRenderer.send('send-message', currentJid, text);
+      } else {
+        showPanelToast('IPC bridge unavailable', true);
       }
       composerInput.value = '';
     }
@@ -553,15 +714,49 @@
         if (!event) return;
 
         switch (event.type) {
+          case 'Contacts':
+            (event.payload || []).forEach(c => {
+              if (c && c.jid) contactsMap[c.jid] = c;
+            });
+            if (currentJid) {
+              const activeChat = chats.find(x => x.jid === currentJid);
+              if (activeChat) {
+                const dn = resolveDisplayName(activeChat.jid, activeChat.name);
+                activeName.textContent = dn;
+                activeInitials.textContent = getInitials(dn);
+              }
+              renderMessages();
+            }
+            renderStrip();
+            break;
+
           case 'ChatList':
             chats = (event.payload || []).filter(c => {
-              return c.jid !== 'status@broadcast'
+              return !c.archived
+                && !c.is_channel
+                && !c.jid.endsWith('@newsletter')
+                && c.jid !== 'status@broadcast'
                 && !c.jid.endsWith('@broadcast')
-                && (c.last_message || c.unread_count > 0 || c.is_pinned || c.is_group || c.is_channel || c.timestamp > 0);
+                && (c.last_message || c.unread_count > 0 || c.is_pinned || c.is_group || c.timestamp > 0);
+            }).sort((a, b) => {
+              if (!!a.is_pinned !== !!b.is_pinned) return a.is_pinned ? -1 : 1;
+              return (b.timestamp || 0) - (a.timestamp || 0);
             });
-            if (chats.length > 0 && !currentJid) {
+            if (chats.length > 0 && (!currentJid || !chats.some(c => c.jid === currentJid))) {
               selectChat(chats[0].jid);
+            } else if (chats.length === 0) {
+              currentJid = null;
+              activeName.textContent = 'Lotus Chat';
+              activeInitials.textContent = 'WA';
+              messageContainer.innerHTML = `<div class="empty-state">No active chats.<br>Open Lotus Chat to start one.</div>`;
+              renderStrip();
             } else {
+              const cur = chats.find(c => c.jid === currentJid);
+              if (cur) {
+                const dn = resolveDisplayName(cur.jid, cur.name);
+                activeName.textContent = dn;
+                activeInitials.textContent = getInitials(dn);
+              }
               renderStrip();
             }
             break;
@@ -576,30 +771,45 @@
             }
             break;
 
-          case 'NewMessage':
+          case 'NewMessage': {
             const msg = event.payload;
             if (msg) {
               messagesMap[msg.chat_jid] = messagesMap[msg.chat_jid] || [];
-              messagesMap[msg.chat_jid].push(msg);
+              if (!messagesMap[msg.chat_jid].some(x => x.id === msg.id)) {
+                messagesMap[msg.chat_jid].push(msg);
+              }
 
-              // Update or add chat in list
+              const msgTs = msg.timestamp || Math.floor(Date.now() / 1000);
+              const snippet = msg.text || (msg.media_type === 'call' ? 'Call' : (msg.media_type || ''));
               let c = chats.find(x => x.jid === msg.chat_jid);
               if (c) {
-                c.last_message = msg.text;
-                c.timestamp = msg.timestamp;
+                c.last_message = snippet;
+                c.timestamp = Math.max(c.timestamp || 0, msgTs);
                 if (!msg.from_me && msg.chat_jid !== currentJid) {
                   c.unread_count = (c.unread_count || 0) + 1;
                 }
-              } else {
+              } else if (
+                msg.chat_jid !== 'status@broadcast'
+                && !msg.chat_jid.endsWith('@broadcast')
+                && !msg.chat_jid.endsWith('@newsletter')
+              ) {
                 chats.unshift({
                   jid: msg.chat_jid,
-                  name: msg.sender_name,
-                  last_message: msg.text,
-                  timestamp: msg.timestamp,
+                  name: resolveDisplayName(msg.chat_jid, msg.sender_name),
+                  last_message: snippet,
+                  timestamp: msgTs,
                   unread_count: msg.from_me ? 0 : 1,
-                  is_online: false
+                  is_online: false,
+                  is_pinned: false,
+                  archived: false,
+                  muted: false
                 });
               }
+
+              chats.sort((a, b) => {
+                if (!!a.is_pinned !== !!b.is_pinned) return a.is_pinned ? -1 : 1;
+                return (b.timestamp || 0) - (a.timestamp || 0);
+              });
 
               if (msg.chat_jid === currentJid) {
                 renderMessages();
@@ -607,13 +817,96 @@
               renderStrip();
             }
             break;
+          }
+
+          case 'MessageStatus':
+            if (event.payload && event.payload.id) {
+              const { id, status } = event.payload;
+              for (const list of Object.values(messagesMap)) {
+                const m = list.find(x => x.id === id);
+                if (m) {
+                  m.status = status;
+                  break;
+                }
+              }
+              if (currentJid) renderMessages();
+            }
+            break;
+
+          case 'MessageRevoked':
+            if (event.payload && event.payload.msg_id) {
+              const list = messagesMap[event.payload.chat_jid];
+              if (list) {
+                const m = list.find(x => x.id === event.payload.msg_id);
+                if (m) {
+                  m.text = '🚫 This message was deleted';
+                  m.media_type = null;
+                  m.thumbnail_data = null;
+                  m.media_url = null;
+                  if (event.payload.chat_jid === currentJid) renderMessages();
+                }
+              }
+            }
+            break;
+
+          case 'MessageEdited':
+            if (event.payload && event.payload.msg_id) {
+              const list = messagesMap[event.payload.chat_jid];
+              if (list) {
+                const m = list.find(x => x.id === event.payload.msg_id);
+                if (m) {
+                  m.text = event.payload.text;
+                  if (event.payload.chat_jid === currentJid) renderMessages();
+                }
+              }
+            }
+            break;
+
+          case 'MediaReady':
+            if (event.payload && event.payload.msg_id) {
+              const list = messagesMap[event.payload.chat_jid];
+              if (list) {
+                const m = list.find(x => x.id === event.payload.msg_id);
+                if (m) {
+                  m.media_url = event.payload.media_url;
+                  if (event.payload.chat_jid === currentJid) renderMessages();
+                }
+              }
+            }
+            break;
+
+          case 'Presence':
+            if (event.payload && event.payload.jid) {
+              const pc = chats.find(x => x.jid === event.payload.jid);
+              if (pc) pc.is_online = !!event.payload.is_online;
+              if (event.payload.jid === currentJid) {
+                activeStatus.textContent = event.payload.is_online ? 'online • end-to-end encrypted' : 'WhatsApp • end-to-end encrypted';
+              }
+            }
+            break;
+
+          case 'Typing':
+            if (event.payload && event.payload.chat_jid === currentJid) {
+              activeStatus.textContent = event.payload.is_typing ? 'typing...' : 'online • end-to-end encrypted';
+            }
+            break;
+
+          case 'Toast':
+            if (event.payload) {
+              const toastMsg = typeof event.payload === 'string'
+                ? event.payload
+                : (event.payload.text || '');
+              if (toastMsg) showPanelToast(toastMsg, false);
+            }
+            break;
 
           case 'Error':
-            activeStatus.textContent = String(event.payload || 'Error');
+            showPanelToast(event.payload || 'Something went wrong', true);
             break;
 
           case 'Connected':
-            activeStatus.textContent = 'Connected • ' + (event.payload.phone || 'WhatsApp');
+            activeStatus.textContent = 'Connected • ' + (event.payload && event.payload.phone ? event.payload.phone : 'WhatsApp');
+            window.ipcRenderer.send('get-contacts');
             break;
 
           case 'Disconnected':
@@ -622,8 +915,20 @@
         }
       });
 
-      // Request initial chats
+      window.addEventListener('error', (ev) => {
+        if (window.ipcRenderer) {
+          window.ipcRenderer.send('log-js-error', `panel: ${ev.message || 'error'} @ ${ev.lineno || 0}:${ev.colno || 0}`);
+        }
+      });
+      window.addEventListener('unhandledrejection', (ev) => {
+        if (window.ipcRenderer) {
+          window.ipcRenderer.send('log-js-error', `panel UnhandledRejection: ${ev.reason}`);
+        }
+      });
+
+      // Request initial chats & contacts
       window.ipcRenderer.send('get-chats');
+      window.ipcRenderer.send('get-contacts');
     }
   </script>
 </body>

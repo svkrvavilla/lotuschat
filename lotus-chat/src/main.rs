@@ -1,5 +1,6 @@
 #![allow(unexpected_cfgs, deprecated, dead_code)]
 
+mod chat_db;
 mod ipc;
 mod server;
 mod settings;
@@ -93,7 +94,7 @@ fn show_already_running_dialog() {
 
 fn main() {
     let app_root = get_app_root();
-    println!("Starting Lotus Chat Official WhatsApp Edition from root: {:?}", app_root);
+    println!("Starting Lotus Chat — WhatsApp Client from root: {:?}", app_root);
 
     let mut settings = load_settings();
     let server = match HttpServer::start(app_root.clone()) {
@@ -274,7 +275,7 @@ fn main() {
     let mut is_panel_visible = false;
     let mut last_resize_save = std::time::Instant::now();
 
-    println!("Lotus Chat running with Native WhatsApp protocol engine and OpenHoy menu bar panel...");
+    println!("Lotus Chat running with WhatsApp Multi-Device Engine and OpenHoy menu bar panel...");
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -366,11 +367,37 @@ fn main() {
                         }
                     }
 
-                    // Dispatch to both Main WebView and OpenHoy Panel WebView
+                    // Dispatch to Main WebView, and send lightweight/relevant updates to OpenHoy Panel WebView
                     if let Ok(json_str) = serde_json::to_string(&wa_ev) {
                         let js = format!("if (window.__lotus_emit_event) {{ window.__lotus_emit_event('wa_event', {}); }}", json_str);
                         let _ = webview.evaluate_script(&js);
-                        let _ = panel_webview.evaluate_script(&js);
+
+                        match &wa_ev {
+                            wa_backend::WaBackendEvent::GlobalMediaList { .. }
+                            | wa_backend::WaBackendEvent::CallsList(_)
+                            | wa_backend::WaBackendEvent::StarredMessages(_)
+                            | wa_backend::WaBackendEvent::SearchResults { .. }
+                            | wa_backend::WaBackendEvent::HistoryPage { .. } => {
+                                // Main-window only; skip hidden/compact menu-bar panel.
+                            }
+                            wa_backend::WaBackendEvent::ChatMessages { chat_jid, messages } => {
+                                let start = messages.len().saturating_sub(60);
+                                let panel_ev = wa_backend::WaBackendEvent::ChatMessages {
+                                    chat_jid: chat_jid.clone(),
+                                    messages: messages[start..].to_vec(),
+                                };
+                                if let Ok(p_json) = serde_json::to_string(&panel_ev) {
+                                    let p_js = format!(
+                                        "if (window.__lotus_emit_event) {{ window.__lotus_emit_event('wa_event', {}); }}",
+                                        p_json
+                                    );
+                                    let _ = panel_webview.evaluate_script(&p_js);
+                                }
+                            }
+                            _ => {
+                                let _ = panel_webview.evaluate_script(&js);
+                            }
+                        }
                     }
                 }
 
@@ -417,12 +444,46 @@ fn main() {
                                 }
                             }
                             "get-chats" => {
+                                println!("[Lotus IPC] Received get-chats");
                                 let _ = wa_manager.cmd_tx.try_send(WaCommand::GetChats);
                             }
                             "get-messages" => {
                                 if let Some(chat_jid) = msg.args.get(0).and_then(|v| v.as_str()) {
                                     let _ = wa_manager.cmd_tx.try_send(WaCommand::GetMessages {
                                         chat_jid: chat_jid.to_string(),
+                                    });
+                                }
+                            }
+                            "get-contacts" => {
+                                let _ = wa_manager.cmd_tx.try_send(WaCommand::GetContacts);
+                            }
+                            "get-statuses" => {
+                                let _ = wa_manager.cmd_tx.try_send(WaCommand::GetStatuses);
+                            }
+                            "get-starred-messages" => {
+                                let _ = wa_manager.cmd_tx.try_send(WaCommand::GetStarredMessages);
+                            }
+                            "get-calls" => {
+                                let _ = wa_manager.cmd_tx.try_send(WaCommand::GetCalls);
+                            }
+                            "get-global-media" => {
+                                let kind = msg
+                                    .args
+                                    .get(0)
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("media")
+                                    .to_string();
+                                let _ = wa_manager
+                                    .cmd_tx
+                                    .try_send(WaCommand::GetGlobalMedia { kind });
+                            }
+                            "resync-app-state" => {
+                                let _ = wa_manager.cmd_tx.try_send(WaCommand::ResyncAppState);
+                            }
+                            "search-messages" => {
+                                if let Some(query) = msg.args.get(0).and_then(|v| v.as_str()) {
+                                    let _ = wa_manager.cmd_tx.try_send(WaCommand::SearchMessages {
+                                        query: query.to_string(),
                                     });
                                 }
                             }
@@ -758,6 +819,10 @@ fn main() {
                                         save_settings(&updated);
                                     }
                                 }
+                            }
+                            "log-js-error" => {
+                                let msg_txt = msg.args.get(0).and_then(|v| v.as_str()).unwrap_or("unknown");
+                                eprintln!("[Lotus WebView JS Error] {}", msg_txt);
                             }
                             _ => {}
                         }
